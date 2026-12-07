@@ -34,8 +34,13 @@ const server = http.createServer(async (req, res) => {
 
   // 1) config — tell the dashboard to use this server as its backend
   if (u.pathname === '/api/config') {
+    // Return the origin the request actually came in on (tunnel host included),
+    // so a remote browser calls /rest/v1 back through the same public URL, not localhost.
+    const proto = (req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
+    const host = req.headers['host'] || `localhost:${PORT}`;
+    const origin = `${proto}://${host}`;
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify({ supabaseUrl: ORIGIN, supabaseAnonKey: 'local-archive', psiKey: '' }));
+    res.end(JSON.stringify({ supabaseUrl: origin, supabaseAnonKey: 'local-archive', psiKey: '' }));
     return;
   }
 

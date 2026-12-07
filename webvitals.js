@@ -1,8 +1,12 @@
-import { onLCP, onCLS, onINP, onFCP, onTTFB }
-  from 'https://unpkg.com/web-vitals@4/dist/web-vitals.attribution.js?module';
+// PERF: web-vitals is loaded OUT-OF-BAND (dynamic import at the bottom), never
+// with a top-level `import`. A top-level import makes the whole module wait for
+// that third-party download before ANY of this code runs — a slow unpkg response
+// would then sit on the page's critical path. Lazy-loading keeps the beacon's
+// up-front cost near zero; metrics still register when the library arrives
+// (PerformanceObserver buffers LCP/FCP, so nothing is missed).
 
-const SUPABASE_URL      = 'https://ijzudvwhzsnwysucyves.supabase.co';
-const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImlqenVkdndoenNud3lzdWN5dmVzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODM5MzA1MDYsImV4cCI6MjA5OTUwNjUwNn0.i59l07obJhiKt-RND4FEsETKpVUsvQiVGYxDYt5K0Cw';
+const SUPABASE_URL      = 'https://ygpyzempypxdhgoiieqz.supabase.co';
+const SUPABASE_ANON_KEY = 'sb_publishable_dCnIrqecpf9eqaY8dDp-gA_MLCVionT';
 const ENDPOINT      = SUPABASE_URL + '/rest/v1/rum_events';
 const FUNNEL_ENDPOINT = SUPABASE_URL + '/rest/v1/funnel_events';
 
@@ -390,8 +394,14 @@ function flush() {
   mirror('rum_events', body);
 }
 
-onLCP(record); onCLS(record); onINP(record); onFCP(record); onTTFB(record);
-
 addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
 addEventListener('pagehide', flush);
 setTimeout(flush, 600000);   // 10 min long-stop
+
+// PERF: load web-vitals OUT-OF-BAND so the third-party CDN never blocks the page
+// or the rest of this beacon; metrics register when it arrives (LCP/FCP buffered).
+import('https://unpkg.com/web-vitals@4.2.4/dist/web-vitals.attribution.js?module')
+  .then(({ onLCP, onCLS, onINP, onFCP, onTTFB }) => {
+    onLCP(record); onCLS(record); onINP(record); onFCP(record); onTTFB(record);
+  })
+  .catch(() => {});   // vitals unavailable this visit; funnel/health/journey still recorded
