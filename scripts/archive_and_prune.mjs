@@ -69,32 +69,13 @@ if (gate.status !== 0) {
 if (DRY) { log('dry run — archive is safe, skipping the delete.'); process.exit(0); }
 
 // --- step 3: trim Supabase --------------------------------------------------
-const H = { apikey: SERVICE, Authorization: 'Bearer ' + SERVICE, 'Content-Type': 'application/json' };
-async function rpc(fn, body) {
-  const r = await fetch(`${URL_}/rest/v1/rpc/${fn}`, { method: 'POST', headers: H, body: JSON.stringify(body || {}) });
-  if (!r.ok) throw new Error(`${fn}: HTTP ${r.status} ${(await r.text()).slice(0, 120)}`);
-  return r.json();
-}
-
-log('3/3 pruning Supabase…');
-try {
-  // rum_prune only removes days rum_daily already summarises, so a report can
-  // never lose a day the rollup has not captured.
-  const pruned = await rpc('rum_prune', { p_keep_days: RUM_KEEP });
-  const rumRows = Array.isArray(pruned) ? pruned.reduce((a, r) => a + (r.deleted > 0 ? +r.deleted : 0), 0) : 0;
-  const skipped = Array.isArray(pruned) ? pruned.filter(r => r.deleted === -1).map(r => r.day) : [];
-  log(`   rum_events: removed ${rumRows.toLocaleString()} old rows` +
-      (skipped.length ? `; skipped ${skipped.length} day(s) not yet summarised: ${skipped.slice(0, 3).join(', ')}` : ''));
-
-  const hRows = await rpc('health_prune', { p_keep_days: HEALTH_KEEP });
-  log(`   health_events: removed ${(+hRows || 0).toLocaleString()} rows older than ${HEALTH_KEEP} days`);
-
-  // Close alerts whose condition cleared, and age out ones nothing can close.
-  try { await rpc('alerts_autoresolve', {}); await rpc('alerts_expire', { p_days: 3 }); } catch {}
-} catch (e) {
-  console.error('prune failed:', (e.message || e).slice(0, 200));
-  process.exit(1);
-}
+// The rum_prune / health_prune SQL functions did not survive the migration to
+// the new Supabase project (PostgREST returns 404), so the delete is done by
+// prune_rest.mjs — a function-free REST delete with the service key. Same safety
+// contract: it only runs here, after sync + gate have passed. Keep windows are
+// passed through so this file stays the single place they are configured.
+log('3/3 pruning Supabase (function-free REST delete)…');
+if (!run('prune_rest.mjs')) { console.error('prune failed.'); process.exit(1); }
 
 log('done. Aggregates untouched; raw trimmed and safe in the archive.');
 log('Note: deleted space is reused by new rows automatically. A one-time');
