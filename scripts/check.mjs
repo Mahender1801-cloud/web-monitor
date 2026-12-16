@@ -20,10 +20,10 @@ const RUN_TYPE      = process.env.RUN_TYPE || 'scheduled';
 const GA_PROPERTY_ID = process.env.GA_PROPERTY_ID || '';
 const GA_SA_KEY      = process.env.GA_SA_KEY || '';
 // Shopify Admin API (optional — the reliable, 100% order feed; skipped if unset)
-const SHOPIFY_STORE  = process.env.SHOPIFY_STORE || '';        // e.g. c6c623-3.myshopify.com
+const SHOPIFY_STORE  = (process.env.SHOPIFY_STORE || '').trim();        // e.g. c6c623-3.myshopify.com
 const SHOPIFY_TOKEN  = process.env.SHOPIFY_TOKEN || '';        // legacy custom-app token (optional)
-const SHOPIFY_CLIENT_ID     = process.env.SHOPIFY_CLIENT_ID || '';     // Dev-Dashboard app Client ID
-const SHOPIFY_CLIENT_SECRET = process.env.SHOPIFY_CLIENT_SECRET || ''; // Dev-Dashboard app Secret
+const SHOPIFY_CLIENT_ID     = (process.env.SHOPIFY_CLIENT_ID || '').trim();     // Dev-Dashboard app Client ID
+const SHOPIFY_CLIENT_SECRET = (process.env.SHOPIFY_CLIENT_SECRET || '').trim(); // Dev-Dashboard app Secret
 const SHOPIFY_BACKFILL_DAYS = +(process.env.SHOPIFY_BACKFILL_DAYS || 0); // one-time deep pull
 const ALERT_WEBHOOK = process.env.ALERT_WEBHOOK || '';  // Slack/Discord/any POST-to-message endpoint
 
@@ -160,8 +160,11 @@ async function shopifyToken() {
     body: JSON.stringify({ client_id: SHOPIFY_CLIENT_ID, client_secret: SHOPIFY_CLIENT_SECRET, grant_type: 'client_credentials' }),
     signal: AbortSignal.timeout(30000)
   });
-  const j = await r.json().catch(() => ({}));
-  if (!j.access_token) throw new Error('client_credentials failed: ' + JSON.stringify(j).slice(0, 200));
+  const txt = await r.text();
+  let j = {}; try { j = JSON.parse(txt); } catch {}
+  // Print only the HTTP status and Shopify's error CODE. The raw body can contain the shop/app ids,
+  // which GitHub masks as '***' and hides the real reason from the log.
+  if (!j.access_token) throw new Error(`client_credentials failed: HTTP ${r.status} error=${j.error || (txt.match(/Oauth error ([a-z_]+)/) || [])[1] || 'unknown'} desc=${String(j.error_description || '').replace(/[A-Za-z0-9_\-]{20,}/g, '…').slice(0, 120)}`);
   return j.access_token;
 }
 
