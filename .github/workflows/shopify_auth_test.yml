@@ -1,0 +1,17 @@
+name: Shopify auth test
+on: workflow_dispatch
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Try client-credentials token
+        env:
+          S: ${{ secrets.SHOPIFY_STORE }}
+          I: ${{ secrets.SHOPIFY_CLIENT_ID }}
+          K: ${{ secrets.SHOPIFY_CLIENT_SECRET }}
+        run: |
+          echo "store set: $([ -n "$S" ] && echo yes || echo no), id len ${#I}, secret len ${#K}"
+          # strip anything secret-looking from output: print only status and error keys
+          code=$(curl -s -o r.json -w '%{http_code}' -X POST "https://$S/admin/oauth/access_token" -H 'Content-Type: application/json' -d "{\"client_id\":\"$I\",\"client_secret\":\"$K\",\"grant_type\":\"client_credentials\"}")
+          echo "http $code"
+          node -e 'const j=JSON.parse(require("fs").readFileSync("r.json","utf8")||"{}");console.log("has_token:",!!j.access_token,"| error:",j.error,"| desc:",String(j.error_description||"").slice(0,160),"| scope:",j.scope)' || head -c 200 r.json
