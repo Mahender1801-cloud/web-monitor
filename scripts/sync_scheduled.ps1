@@ -41,10 +41,10 @@ if (-not $ready) { Log 'ABORT: archive Postgres not ready'; exit 1 }
 
 # Keep windows: raw rows older than this are deleted from Supabase ONLY after the gate proves
 # Docker already holds them (archive_and_prune.mjs = sync -> gate -> prune). Docker keeps everything.
-$env:RUM_KEEP_DAYS = '14'; $env:HEALTH_KEEP_DAYS = '7'
+$env:RUM_KEEP_DAYS = '7'; $env:HEALTH_KEEP_DAYS = '3'
 foreach ($l in Get-Content (Join-Path $repo 'docker\.env')) { if ($l -match '^(SUPABASE_URL|SUPABASE_SERVICE_KEY)=(.*)$') { Set-Item "env:$($Matches[1])" ($Matches[2].Trim('"').Trim()) } }
 $stamp = Join-Path $repo 'docker\last_prune.txt'
-$due = (-not (Test-Path $stamp)) -or ((Get-Date) - (Get-Item $stamp).LastWriteTime).TotalHours -gt 20
+$due = (-not (Test-Path $stamp)) -or ((Get-Date) - (Get-Item $stamp).LastWriteTime).TotalHours -gt 5
 $script = if ($due -and $env:SUPABASE_SERVICE_KEY) { 'scripts/archive_and_prune.mjs' } else { 'scripts/db_sync.mjs' }
 Log "running $script"
 $out = node $script 2>&1 | Where-Object { $_ -notmatch '^NOTICE' } | Out-String

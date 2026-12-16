@@ -32,10 +32,12 @@ const psql = (sql) => execFileSync('docker',
   { encoding: 'utf8' }).trim();
 
 // The windows storage_retention.sql prunes with.
+// Same windows prune_rest.mjs uses (env), so the gate always checks exactly what will be deleted.
+const RUM = Number(process.env.RUM_KEEP_DAYS || 14), HEALTH = Number(process.env.HEALTH_KEEP_DAYS || 7);
 const PLAN = [
-  { table: 'health_events',  keepDays: 7  },
-  { table: 'rum_events_all', keepDays: 14 },
-  { table: 'funnel_events',  keepDays: 14 },
+  { table: 'health_events',  keepDays: HEALTH },
+  { table: 'rum_events_all', keepDays: RUM },
+  { table: 'funnel_events',  keepDays: RUM },
 ];
 
 // A dropped connection here must not read as "nothing to worry about", so every

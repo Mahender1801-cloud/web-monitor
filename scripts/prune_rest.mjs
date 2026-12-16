@@ -34,9 +34,9 @@ const SERVICE = process.env.SUPABASE_SERVICE_KEY;
 const DRY = process.argv.includes('--dry-run');
 
 const PLAN = [
-  { table: 'rum_events_all', keepDays: Number(process.env.RUM_KEEP_DAYS    || 90) },
+  { table: 'rum_events_all', keepDays: Number(process.env.RUM_KEEP_DAYS    || 14) },
   { table: 'health_events',  keepDays: Number(process.env.HEALTH_KEEP_DAYS || 14) },
-  { table: 'funnel_events',  keepDays: Number(process.env.RUM_KEEP_DAYS    || 90) },
+  { table: 'funnel_events',  keepDays: Number(process.env.RUM_KEEP_DAYS    || 14) },
 ];
 
 const log = (...a) => console.log(new Date().toISOString().slice(0, 19), ...a);
