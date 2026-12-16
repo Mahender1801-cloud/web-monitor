@@ -82,22 +82,23 @@ for (const { table, keepDays } of PLAN) {
 
   if (DRY) { log(`${table}: WOULD delete ${n.toLocaleString()} rows older than ${keepDays}d (cut ${cut.slice(0, 10)})`); continue; }
 
-  // Delete in bounded batches by created_at. PostgREST deletes everything that
-  // matches the filter in one statement, but we page the cut-off backwards in
-  // chunks so a single request never has to delete 100k rows and time out.
+  // Delete in small created_at windows (1h for the big tables, 1 day otherwise):
+  // one big DELETE hits Supabase's statement timeout (57014). A failed window is
+  // logged and retried on the next run - it never aborts the other windows.
+  const first = (await (await req(`${URL_}/rest/v1/${table}?select=created_at&order=created_at.asc&limit=1`,
+    { headers: readH })).json())[0];
   let removed = 0;
-  for (;;) {
-    const r = await req(
-      `${URL_}/rest/v1/${table}?created_at=lt.${cut}`,
-      { method: 'DELETE', headers: delH });
-    const d = countOf(r);
-    removed += d;
-    if (d === 0) break;
-    // PostgREST may cap a single DELETE at max-rows; loop until the range is empty.
-    const left = countOf(await req(
-      `${URL_}/rest/v1/${table}?select=id&created_at=lt.${cut}&limit=1`,
-      { headers: { ...readH, Prefer: 'count=exact' } }));
-    if (left === 0) break;
+  if (first) {
+    const step = table === 'funnel_events' ? 86400e3 : 3600e3;
+    const end = new Date(cut).getTime();
+    for (let lo = new Date(first.created_at).getTime(); lo < end; lo += step) {
+      const hi = Math.min(lo + step, end);
+      try {
+        removed += countOf(await req(
+          `${URL_}/rest/v1/${table}?created_at=gte.${new Date(lo).toISOString()}&created_at=lt.${new Date(hi).toISOString()}`,
+          { method: 'DELETE', headers: delH }));
+      } catch (e) { log(`${table}: window ${new Date(lo).toISOString()} failed (${String(e.message).slice(0, 60)})`); }
+    }
   }
   totalDeleted += removed;
   log(`${table}: deleted ${removed.toLocaleString()} rows older than ${keepDays}d (cut ${cut.slice(0, 10)})`);

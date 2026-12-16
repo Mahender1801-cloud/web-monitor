@@ -35,6 +35,7 @@ const psql = (sql) => execFileSync('docker',
 const PLAN = [
   { table: 'health_events',  keepDays: 7  },
   { table: 'rum_events_all', keepDays: 14 },
+  { table: 'funnel_events',  keepDays: 14 },
 ];
 
 // A dropped connection here must not read as "nothing to worry about", so every
