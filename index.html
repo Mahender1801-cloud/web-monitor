@@ -683,6 +683,12 @@ select:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
           <thead><tr><th>When</th><th>Order</th><th class="m">Value</th><th class="m">Items</th><th class="m">Status</th><th>Journey (pages seen)</th></tr></thead>
           <tbody id="buyBody"></tbody>
         </table></div>
+        <div class="section-h"><h2>Abandoned checkouts</h2><span id="abNote">started checkout, never paid · last 14 days · no personal data stored</span></div>
+        <div class="grid g4" id="abTiles" style="margin-bottom:8px"></div>
+        <div class="wv"><table>
+          <thead><tr><th>When</th><th>City</th><th class="m">Value</th><th class="m">Items</th><th>What was in the cart</th><th>Journey</th></tr></thead>
+          <tbody id="abBody"></tbody>
+        </table></div>
         <p style="color:var(--faint);font-size:11.5px;margin-top:12px">
           The tiles above (<b>Orders / Revenue / AOV</b>) come from the <b>Shopify Admin API</b> — every order, 100% accurate.
           "Linked to browsing" means the order carries the shopper's browsing session id, stamped into their cart the moment they land on
@@ -1322,7 +1328,22 @@ function paintAgent(a){
     + '</div>';
 }
 
+function renderAbandoned(){
+  const rows=(DATA.abandoned||[]).filter(r=>Date.now()-new Date(r.created_at)>36e5); // >1h old = really abandoned
+  const t=document.getElementById('abTiles'), b=document.getElementById('abBody'); if(!t||!b) return;
+  const val=rows.reduce((a,r)=>a+(+r.total_price||0),0);
+  const tile=(l,v,n)=>`<div class="card"><div class="lbl">${l}</div><div class="big">${v}</div><div class="sub">${n}</div></div>`;
+  t.innerHTML=tile('Abandoned checkouts',rows.length.toLocaleString(),'last 14 days')+tile('Cart value left behind','\u20B9'+Math.round(val).toLocaleString('en-IN'),'not paid')
+    +tile('Avg cart',rows.length?'\u20B9'+Math.round(val/rows.length).toLocaleString('en-IN'):'\u2014','per abandoned checkout')
+    +tile('Linked to browsing',rows.filter(r=>r.rum_session).length.toLocaleString(),'carry a session id');
+  const esc=x=>String(x||'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+  b.innerHTML=rows.length?rows.slice(0,40).map(r=>`<tr><td>${new Date(r.created_at).toLocaleString()}</td><td>${esc(r.city)}${r.state?', '+esc(r.state):''}</td>
+    <td class="m">\u20B9${Math.round(r.total_price||0).toLocaleString('en-IN')}</td><td class="m">${r.items||'\u2014'}</td>
+    <td>${esc((r.line_items||[]).map(l=>l.name).join(' + ')).slice(0,90)}</td><td>${r.rum_session?'linked':'\u2014'}</td></tr>`).join('')
+    :'<tr><td colspan="6" style="color:var(--faint)">none yet \u2014 fills as Shopify sends checkout events</td></tr>';
+}
 function renderPurchases(){
+  try{ renderAbandoned(); }catch(e){}
   const cur=windowRange();
   const buys=(DATA.purchases||[]).filter(p=>{const t=+new Date(p.created_at);return t>=cur.from&&t<=cur.to;});
   const rows=rowsIn(cur.from,cur.to);
@@ -2555,6 +2576,10 @@ async function ensureData(view){
     jobs.push(sb.rpc('link_recent_orders').then(()=>{}).catch(()=>{}));
     jobs.push(sb.from('purchases').select('*').order('created_at',{ascending:false}).limit(200)
       .then(r=>{DATA.purchases=r.data||[]; loaded.buys=1;}));
+    jobs.push(sb.from('abandoned_checkouts').select('id,created_at,completed_at,total_price,items,line_items,city,state,rum_session')
+      .is('completed_at',null).gte('created_at',new Date(Date.now()-14*864e5).toISOString())
+      .order('created_at',{ascending:false}).limit(300)
+      .then(r=>{DATA.abandoned=r.data||[];}).catch(()=>{DATA.abandoned=[];}));
     // the real order feed (Shopify) — recent orders for the table + journey links
     jobs.push(sb.from('shop_orders').select('id,order_number,created_at,total_price,currency,items,financial_status,rum_session,ga_client_id,inferred_session,link_source')
       .order('created_at',{ascending:false}).limit(80)

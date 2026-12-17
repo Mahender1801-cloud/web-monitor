@@ -52,6 +52,7 @@ const TABLES = [
   // found 12 Aug holding ids up to 7021213909240 upstream and 7020221694200
   // here. 37,000 rows is cheap to re-copy and cannot drift.
   { name: 'shop_orders',    mode: 'replace' },
+  { name: 'abandoned_checkouts', mode: 'replace' },
   { name: 'psi_results',    mode: 'growing', key: 'id' },
   { name: 'optimize_audit', mode: 'growing', key: 'id' },
   { name: 'synthetic_runs', mode: 'growing', key: 'id' },
@@ -208,43 +209,73 @@ async function syncGrowing(t) {
   // that are not representative of the ones that will actually be copied.
   const [head, tail] = await Promise.all([
     fetchJson(`${t.name}?select=*&order=id.asc&limit=200`),
-    fetchJson(`${t.name}?select=*&order=id.desc&limit=200`)
+    fetchJson(`${t.name}?select=*&order=created_at.desc&limit=200`)
   ]);
   const sample = [...head, ...tail];
   if (!sample.length) { console.log(`  ${t.name}: empty upstream`); return; }
   const cols = ensureTable(t.name, sample);
 
-  let last = 0;
+  // WATERMARK IS created_at, NOT id. On 14 Dec 2026 the upstream project was
+  // recreated and its id counters restarted (new rum_events ids ~370k while the
+  // archive already held ids up to 740k), so an `id > max(id)` walk skipped every
+  // new row forever. Time only moves forward, ids do not survive a restore.
+  // Rows are matched on (id, created_at) so a re-read of the boundary row, or an
+  // id reused by the new project, can never be dropped or duplicated.
+  // The old archive enforced UNIQUE(id). The recreated project reuses ids, so a
+  // row is identified by (id, created_at) instead. Idempotent.
+  psql(`drop index if exists public.${q(t.name + '_id_uniq')}`);
+  psql(`create unique index if not exists ${q(t.name + '_idts_uniq')}
+        on public.${q(t.name)} (id, created_at)`);
+
+  let last = '1970-01-01T00:00:00Z';
   if (FULL) {
     psql(`truncate public.${q(t.name)}`);
   } else {
-    // Resume from what the archive actually holds, never from the bookmark.
-    // A copy that fails partway still leaves its earlier batches committed
-    // while the bookmark stays where it was, so trusting the bookmark would
-    // re-copy those rows and duplicate them. max(id) cannot disagree with
-    // reality this way, which also makes an interrupted run safe to just re-run.
-    last = Number(psql(`select coalesce(max(id),0) from public.${q(t.name)}`) || 0);
+    // Resume from what the archive actually holds, never from the bookmark, so an
+    // interrupted run is safe to just re-run.
+    const m = psql(`select coalesce(to_char(max(created_at) at time zone 'utc',
+                      'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),'') from public.${q(t.name)}`);
+    if (m) last = m;
   }
 
-  let copied = 0, pages = 0;
+  const stage = t.name + '_stage';
+  psql(`drop table if exists public.${q(stage)};
+        create unlogged table public.${q(stage)} (like public.${q(t.name)})`);
+  const colList = cols.map(q).join(',');
+
+  let copied = 0, pages = 0, op = 'gte';
   const tmp = path.join(os.tmpdir(), `sync_${t.name}_${process.pid}.csv`);
   for (;;) {
+    // gte so rows sharing the boundary timestamp are re-read, never skipped;
+    // the not-exists below discards the ones already held.
     const rows = await fetchJson(
-      `${t.name}?select=*&id=gt.${last}&order=id.asc&limit=${PAGE}`);
+      `${t.name}?select=*&created_at=${op}.${encodeURIComponent(last)}` +
+      `&order=created_at.asc,id.asc&limit=${PAGE}`);
     if (!rows.length) break;
     fs.writeFileSync(tmp, rows.map(r => cols.map(c => csvCell(r[c])).join(',')).join('\n') + '\n');
-    copyFrom(t.name, cols, tmp);
-    last = rows[rows.length - 1].id;
-    copied += rows.length; pages++;
+    psql(`truncate public.${q(stage)}`);
+    copyFrom(stage, cols, tmp);
+    copied += Number(psql(
+      `with i as (insert into public.${q(t.name)} (${colList})
+                  select ${colList} from public.${q(stage)} s
+                  where not exists (select 1 from public.${q(t.name)} x
+                                    where x.id = s.id and x.created_at = s.created_at)
+                  returning 1) select count(*) from i`));
+    const newLast = rows[rows.length - 1].created_at;
+    // A full page that ends on the timestamp we started from would loop forever.
+    op = (rows.length === PAGE && newLast === last) ? 'gt' : 'gte';
+    last = newLast; pages++;
     if (pages % 25 === 0) process.stdout.write(`\r  ${t.name}: ${copied.toLocaleString()} rows…`);
     if (rows.length < PAGE) break;
   }
   fs.existsSync(tmp) && fs.unlinkSync(tmp);
+  psql(`drop table if exists public.${q(stage)}`);
 
   ensureIndexes(t.name);
   const total = psql(`select count(*) from public.${q(t.name)}`);
+  const maxId = psql(`select coalesce(max(id),0) from public.${q(t.name)}`) || 0;
   psql(`insert into public._sync_state (table_name,last_id,rows,synced_at)
-        values ('${t.name}',${last},${total},now())
+        values ('${t.name}',${maxId},${total},now())
         on conflict (table_name) do update set last_id=excluded.last_id,
           rows=excluded.rows, synced_at=now()`);
   console.log(`\r  ${t.name}: +${copied.toLocaleString()} new, ${Number(total).toLocaleString()} held`);
@@ -265,6 +296,13 @@ async function syncReplace(t) {
     if (pg.length < PAGE) break;
   }
   if (!rows.length) { console.log(`  ${t.name}: empty upstream`); return; }
+  // Never let a smaller upstream erase the archive. If the source project was
+  // recreated or pruned, the archive is the only complete copy.
+  const held = Number(psql(`select count(*) from public.${q(t.name)}`) || 0);
+  if (rows.length < held) {
+    console.error(`  ${t.name}: SKIPPED — upstream has ${rows.length} rows, archive holds ${held}`);
+    return;
+  }
   const cols = ensureTable(t.name, rows.slice(0, 50));
   const tmp = path.join(os.tmpdir(), `sync_${t.name}_${process.pid}.csv`);
   fs.writeFileSync(tmp, rows.map(r => cols.map(c => csvCell(r[c])).join(',')).join('\n') + '\n');
