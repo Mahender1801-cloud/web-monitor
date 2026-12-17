@@ -4,9 +4,8 @@
    Records each checkout step (cart value, items, city, session id). NO name / email / phone / street.
    A checkout that never reaches checkout_completed shows as "abandoned" on the dashboard. */
 const ENDPOINT = 'https://web-monitor-weld.vercel.app/api/checkout-pixel';
-const STEPS = ['checkout_started', 'checkout_contact_info_submitted', 'checkout_address_info_submitted',
-               'checkout_shipping_info_submitted', 'payment_info_submitted', 'checkout_completed'];
-STEPS.forEach(name => analytics.subscribe(name, event => {
+
+function send(name, event) {
   try {
     const c = (event.data && event.data.checkout) || {};
     if (!c.token) return;
@@ -24,4 +23,11 @@ STEPS.forEach(name => analytics.subscribe(name, event => {
     };
     fetch(ENDPOINT, { method: 'POST', keepalive: true, headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(body) }).catch(() => {});
   } catch (e) { /* never break checkout */ }
-}));
+}
+
+analytics.subscribe('checkout_started', event => send('checkout_started', event));
+analytics.subscribe('checkout_contact_info_submitted', event => send('checkout_contact_info_submitted', event));
+analytics.subscribe('checkout_address_info_submitted', event => send('checkout_address_info_submitted', event));
+analytics.subscribe('checkout_shipping_info_submitted', event => send('checkout_shipping_info_submitted', event));
+analytics.subscribe('payment_info_submitted', event => send('payment_info_submitted', event));
+analytics.subscribe('checkout_completed', event => send('checkout_completed', event));
