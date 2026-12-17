@@ -689,6 +689,12 @@ select:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
           <thead><tr><th>When</th><th>City</th><th class="m">Value</th><th class="m">Items</th><th>What was in the cart</th><th>Journey</th></tr></thead>
           <tbody id="abBody"></tbody>
         </table></div>
+        <div class="section-h"><h2>Clicked checkout, never ordered</h2><span id="ckNote">from the site tracker · works with Shiprocket checkout · last 7 days · no personal data</span></div>
+        <div class="grid g4" id="ckTiles" style="margin-bottom:8px"></div>
+        <div class="wv"><table>
+          <thead><tr><th>Product they were buying</th><th class="m">Abandoned sessions</th><th>Last one</th></tr></thead>
+          <tbody id="ckBody"></tbody>
+        </table></div>
         <p style="color:var(--faint);font-size:11.5px;margin-top:12px">
           The tiles above (<b>Orders / Revenue / AOV</b>) come from the <b>Shopify Admin API</b> — every order, 100% accurate.
           "Linked to browsing" means the order carries the shopper's browsing session id, stamped into their cart the moment they land on
@@ -1328,6 +1334,20 @@ function paintAgent(a){
     + '</div>';
 }
 
+function renderClickedNoOrder(){
+  const t=document.getElementById('ckTiles'), b=document.getElementById('ckBody'); if(!t||!b||!DATA.ckClicks) return;
+  const ordered=new Set(); (DATA.ordSess||[]).forEach(o=>{ if(o.rum_session) ordered.add(o.rum_session); if(o.inferred_session) ordered.add(o.inferred_session); });
+  const sess=new Map(); DATA.ckClicks.forEach(e=>{ if(!e.session_id) return; const x=sess.get(e.session_id); if(!x) sess.set(e.session_id,{path:e.path,last:e.created_at}); else if(e.created_at>x.last){x.last=e.created_at;x.path=e.path;} });
+  const all=[...sess.entries()]; const lost=all.filter(([id,x])=>!ordered.has(id)&&Date.now()-new Date(x.last)>36e5);
+  const by={}; lost.forEach(([id,x])=>{ const k=(x.path||'').startsWith('/products/')?x.path.split('/')[2]:(x.path||'other'); (by[k]=by[k]||{n:0,last:x.last}).n++; if(x.last>by[k].last) by[k].last=x.last; });
+  const esc=v=>String(v||'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+  const tile=(l,v,n)=>`<div class="card"><h3>${l}</h3><div class="metric" style="color:var(--ink)">${v}</div><div class="metric-sub">${n}</div></div>`;
+  t.innerHTML=tile('Clicked checkout',all.length.toLocaleString(),'sessions, last 7 days')+tile('Never ordered',lost.length.toLocaleString(),'no matching order')
+    +tile('Drop-off',all.length?Math.round(lost.length/all.length*100)+'%':'\u2014','of checkout clickers')+tile('Orders linked',ordered.size.toLocaleString(),'sessions that did order');
+  const top=Object.entries(by).sort((a,c)=>c[1].n-a[1].n).slice(0,15);
+  b.innerHTML=top.length?top.map(([k,v])=>`<tr><td>${esc(k.replace(/-/g,' ')).slice(0,80)}</td><td class="m">${v.n}</td><td>${new Date(v.last).toLocaleString()}</td></tr>`).join('')
+    :'<tr><td colspan="3" style="color:var(--faint)">none yet</td></tr>';
+}
 function renderAbandoned(){
   const rows=(DATA.abandoned||[]).filter(r=>Date.now()-new Date(r.created_at)>36e5); // >1h old = really abandoned
   const t=document.getElementById('abTiles'), b=document.getElementById('abBody'); if(!t||!b) return;
@@ -1344,6 +1364,7 @@ function renderAbandoned(){
 }
 function renderPurchases(){
   try{ renderAbandoned(); }catch(e){}
+  try{ renderClickedNoOrder(); }catch(e){}
   const cur=windowRange();
   const buys=(DATA.purchases||[]).filter(p=>{const t=+new Date(p.created_at);return t>=cur.from&&t<=cur.to;});
   const rows=rowsIn(cur.from,cur.to);
@@ -2580,6 +2601,11 @@ async function ensureData(view){
       .is('completed_at',null).gte('created_at',new Date(Date.now()-14*864e5).toISOString())
       .order('created_at',{ascending:false}).limit(300)
       .then(r=>{DATA.abandoned=r.data||[];}).catch(()=>{DATA.abandoned=[];}));
+    jobs.push(sb.from('funnel_events').select('session_id,event_type,path,created_at').in('event_type',['checkout_click','buy_now'])
+      .gte('created_at',new Date(Date.now()-7*864e5).toISOString()).order('created_at',{ascending:false}).limit(5000)
+      .then(r=>{DATA.ckClicks=r.data||[];}).catch(()=>{DATA.ckClicks=[];}));
+    jobs.push(sb.from('shop_orders').select('rum_session,inferred_session').gte('created_at',new Date(Date.now()-8*864e5).toISOString()).limit(5000)
+      .then(r=>{DATA.ordSess=r.data||[];}).catch(()=>{DATA.ordSess=[];}));
     // the real order feed (Shopify) — recent orders for the table + journey links
     jobs.push(sb.from('shop_orders').select('id,order_number,created_at,total_price,currency,items,financial_status,rum_session,ga_client_id,inferred_session,link_source')
       .order('created_at',{ascending:false}).limit(80)
