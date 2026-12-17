@@ -1339,11 +1339,16 @@ function renderClickedNoOrder(){
   const ordered=new Set(); (DATA.ordSess||[]).forEach(o=>{ if(o.rum_session) ordered.add(o.rum_session); if(o.inferred_session) ordered.add(o.inferred_session); });
   const sess=new Map(); DATA.ckClicks.forEach(e=>{ if(!e.session_id) return; const x=sess.get(e.session_id); if(!x) sess.set(e.session_id,{path:e.path,last:e.created_at}); else if(e.created_at>x.last){x.last=e.created_at;x.path=e.path;} });
   const all=[...sess.entries()]; const lost=all.filter(([id,x])=>!ordered.has(id)&&Date.now()-new Date(x.last)>36e5);
+  // Orders with no session id could still belong to a clicker we cannot match, so each one is
+  // treated as a hidden conversion and taken off the "never ordered" count (estimate, not exact).
+  const wk=Date.now()-7*864e5;
+  const unlinked=(DATA.ordSess||[]).filter(o=>!o.rum_session&&!o.inferred_session&&new Date(o.created_at)>=wk&&/^#\d/.test(o.order_number||'')).length;
+  const estLost=Math.max(0,lost.length-unlinked);
   const by={}; lost.forEach(([id,x])=>{ const k=(x.path||'').startsWith('/products/')?x.path.split('/')[2]:(x.path||'other'); (by[k]=by[k]||{n:0,last:x.last}).n++; if(x.last>by[k].last) by[k].last=x.last; });
   const esc=v=>String(v||'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
   const tile=(l,v,n)=>`<div class="card"><h3>${l}</h3><div class="metric" style="color:var(--ink)">${v}</div><div class="metric-sub">${n}</div></div>`;
-  t.innerHTML=tile('Clicked checkout',all.length.toLocaleString(),'sessions, last 7 days')+tile('Never ordered',lost.length.toLocaleString(),'no matching order')
-    +tile('Drop-off',all.length?Math.round(lost.length/all.length*100)+'%':'\u2014','of checkout clickers')+tile('Orders linked',ordered.size.toLocaleString(),'sessions that did order');
+  t.innerHTML=tile('Clicked checkout',all.length.toLocaleString(),'sessions, last 7 days')+tile('Never ordered (est.)',estLost.toLocaleString(),lost.length.toLocaleString()+' unmatched \u2212 '+unlinked+' orders with no session id')
+    +tile('Drop-off (est.)',all.length?Math.round(estLost/all.length*100)+'%':'\u2014','of checkout clickers')+tile('Orders linked',ordered.size.toLocaleString(),'sessions that did order');
   const top=Object.entries(by).sort((a,c)=>c[1].n-a[1].n).slice(0,15);
   b.innerHTML=top.length?top.map(([k,v])=>`<tr><td>${esc(k.replace(/-/g,' ')).slice(0,80)}</td><td class="m">${v.n}</td><td>${new Date(v.last).toLocaleString()}</td></tr>`).join('')
     :'<tr><td colspan="3" style="color:var(--faint)">none yet</td></tr>';
@@ -2604,7 +2609,7 @@ async function ensureData(view){
     jobs.push(sb.from('funnel_events').select('session_id,event_type,path,created_at').in('event_type',['checkout_click','buy_now'])
       .gte('created_at',new Date(Date.now()-7*864e5).toISOString()).order('created_at',{ascending:false}).limit(5000)
       .then(r=>{DATA.ckClicks=r.data||[];}).catch(()=>{DATA.ckClicks=[];}));
-    jobs.push(sb.from('shop_orders').select('rum_session,inferred_session').gte('created_at',new Date(Date.now()-8*864e5).toISOString()).limit(5000)
+    jobs.push(sb.from('shop_orders').select('rum_session,inferred_session,created_at,order_number').gte('created_at',new Date(Date.now()-8*864e5).toISOString()).limit(5000)
       .then(r=>{DATA.ordSess=r.data||[];}).catch(()=>{DATA.ordSess=[];}));
     // the real order feed (Shopify) — recent orders for the table + journey links
     jobs.push(sb.from('shop_orders').select('id,order_number,created_at,total_price,currency,items,financial_status,rum_session,ga_client_id,inferred_session,link_source')
