@@ -2,6 +2,7 @@
 // Shopify admin -> Settings -> Notifications -> Webhooks -> "Checkout creation" AND "Checkout update"
 // (JSON) both point here. A checkout that never gets completed_at is an abandoned checkout.
 // Stores NO personal data: no name / email / phone / street address - only city + state.
+import crypto from 'node:crypto';
 const num = v => { const n = parseFloat(String(v ?? '').replace(/[^0-9.\-]/g, '')); return Number.isFinite(n) ? n : null; };
 const clip = (v, n) => v ? String(v).slice(0, n) : null;
 
@@ -34,14 +35,28 @@ export function toRow(c) {
   };
 }
 
+// Raw body is needed to verify Shopify's HMAC signature, so Vercel's body parser is switched off.
+export const config = { api: { bodyParser: false } };
+const readRaw = req => new Promise((ok, no) => { const b = []; req.on('data', c => b.push(c)); req.on('end', () => ok(Buffer.concat(b))); req.on('error', no); });
+
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' });
-  const { SUPABASE_URL, SUPABASE_SERVICE_KEY: KEY, ORDER_HOOK_SECRET: SECRET } = process.env;
-  if (!SUPABASE_URL || !KEY || !SECRET) return res.status(500).json({ error: 'missing env' });
-  if ((req.query.key || req.headers['x-order-key']) !== SECRET) return res.status(401).json({ error: 'bad key' });
-  let body = req.body;
-  if (typeof body === 'string') { try { body = JSON.parse(body); } catch { body = {}; } }
+  const { SUPABASE_URL, SUPABASE_SERVICE_KEY: KEY, ORDER_HOOK_SECRET: SECRET, SHOPIFY_WEBHOOK_SECRET: SIGN } = process.env;
+  if (!SUPABASE_URL || !KEY || !(SECRET || SIGN)) return res.status(500).json({ error: 'missing env' });
+  const raw = await readRaw(req);
+  // Auth: Shopify's own signature (X-Shopify-Hmac-Sha256, signed with the store's signing secret),
+  // or the shared ?key= used by the order webhook.
+  let ok = false;
+  const sig = req.headers['x-shopify-hmac-sha256'];
+  if (SIGN && sig) {
+    const want = crypto.createHmac('sha256', SIGN).update(raw).digest();
+    const got = Buffer.from(String(sig), 'base64');
+    ok = got.length === want.length && crypto.timingSafeEqual(got, want);
+  }
+  if (!ok && SECRET) ok = (req.query.key || req.headers['x-order-key']) === SECRET;
+  if (!ok) return res.status(401).json({ error: 'bad signature or key' });
+  let body; try { body = JSON.parse(raw.toString('utf8') || '{}'); } catch { body = {}; }
   const list = Array.isArray(body) ? body : [body || {}];
   const rows = list.map(toRow).filter(Boolean);
   if (!rows.length) return res.status(400).json({ error: 'no valid checkout id' });
