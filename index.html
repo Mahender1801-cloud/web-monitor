@@ -1332,7 +1332,7 @@ function renderAbandoned(){
   const rows=(DATA.abandoned||[]).filter(r=>Date.now()-new Date(r.created_at)>36e5); // >1h old = really abandoned
   const t=document.getElementById('abTiles'), b=document.getElementById('abBody'); if(!t||!b) return;
   const val=rows.reduce((a,r)=>a+(+r.total_price||0),0);
-  const tile=(l,v,n)=>`<div class="card"><div class="lbl">${l}</div><div class="big">${v}</div><div class="sub">${n}</div></div>`;
+  const tile=(l,v,n)=>`<div class="card"><h3>${l}</h3><div class="metric" style="color:var(--ink)">${v}</div><div class="metric-sub">${n}</div></div>`;
   t.innerHTML=tile('Abandoned checkouts',rows.length.toLocaleString(),'last 14 days')+tile('Cart value left behind','\u20B9'+Math.round(val).toLocaleString('en-IN'),'not paid')
     +tile('Avg cart',rows.length?'\u20B9'+Math.round(val/rows.length).toLocaleString('en-IN'):'\u2014','per abandoned checkout')
     +tile('Linked to browsing',rows.filter(r=>r.rum_session).length.toLocaleString(),'carry a session id');
