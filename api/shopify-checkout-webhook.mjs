@@ -55,7 +55,11 @@ export default async function handler(req, res) {
     ok = got.length === want.length && crypto.timingSafeEqual(got, want);
   }
   if (!ok && SECRET) ok = (req.query.key || req.headers['x-order-key']) === SECRET;
-  if (!ok) return res.status(401).json({ error: 'bad signature or key' });
+  const log = outcome => fetch(`${SUPABASE_URL}/rest/v1/webhook_log`, { method: 'POST',
+    headers: { apikey: KEY, Authorization: 'Bearer ' + KEY, 'Content-Type': 'application/json', Prefer: 'return=minimal' },
+    body: JSON.stringify({ endpoint: 'checkout', topic: req.headers['x-shopify-topic'] || null, shop: req.headers['x-shopify-shop-domain'] || null,
+      outcome, had_sig: !!sig, body_len: raw.length }) }).catch(() => {});
+  if (!ok) { await log('rejected'); return res.status(401).json({ error: 'bad signature or key' }); }
   let body; try { body = JSON.parse(raw.toString('utf8') || '{}'); } catch { body = {}; }
   const list = Array.isArray(body) ? body : [body || {}];
   const rows = list.map(toRow).filter(Boolean);
@@ -67,5 +71,6 @@ export default async function handler(req, res) {
     body: JSON.stringify(rows)
   });
   if (!r.ok) return res.status(502).json({ error: 'supabase ' + r.status, detail: (await r.text()).slice(0, 200) });
+  await log('saved');
   return res.status(200).json({ ok: true, upserted: rows.length });
 }
