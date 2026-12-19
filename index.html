@@ -2772,7 +2772,7 @@ function rpDraw(){
   if(s.x!=null){ g.fillStyle=s.touch?'rgba(220,38,38,.35)':'#111'; g.beginPath(); g.arc(s.x*k,s.y*k,s.touch?14:4,0,7); g.fill(); if(s.touch){ g.fillStyle='#dc2626'; g.beginPath(); g.arc(s.x*k,s.y*k,4,0,7); g.fill(); } }
   if(lastC){ g.font='11px sans-serif'; const t='tap: '+lastC.el, tw=g.measureText(t).width+10, tx=Math.min(Math.max(4,lastC.x*k-tw/2),W-tw-4), ty=Math.max(4,lastC.y*k-30); g.fillStyle='rgba(17,17,17,.88)'; g.fillRect(tx,ty,tw,18); g.fillStyle='#fff'; g.fillText(t,tx+5,ty+3); }
   if(s.hid){ g.fillStyle='rgba(0,0,0,.55)'; g.fillRect(0,0,W,H); g.fillStyle='#fff'; g.font='13px sans-serif'; g.fillText('visitor left this tab',W/2-62,H/2-6); }
-  document.getElementById('rpClock').textContent=rpFmtDur(p.pt)+' / '+rpFmtDur(p.dur)+' · scrolled '+Math.round(s.sy)+'px';
+  document.getElementById('rpClock').textContent=rpFmtDur(p.pt)+' / '+rpFmtDur(p.dur)+' · scrolled '+Math.max(0,Math.round(s.sy))+'px';
 }
 
 /* ---------- heatmap ---------- */
