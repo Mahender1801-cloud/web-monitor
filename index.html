@@ -2664,10 +2664,11 @@ function rpPaint(){
   const L=RP.list, box=document.getElementById('rpBody'); if(!L||!box) return;
   const tabBtn=(id,l)=>`<button class="raw-btn" style="${RP.tab===id?'font-weight:700;background:rgba(0,0,0,.08)':''}" onclick="rpTab('${id}')">${l}</button>`;
   const win=`<select onchange="RP.hrs=+this.value;RP.list=null;renderReplay()" style="padding:6px 8px;border-radius:8px;border:1px solid var(--line,#ddd)">${[[24,'last 24 h'],[72,'last 3 days'],[168,'last 7 days']].map(([v,l])=>`<option value="${v}"${RP.hrs===v?' selected':''}>${l}</option>`).join('')}</select>`;
-  let h=`<div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap">${tabBtn('sessions','Session replays')}${tabBtn('heat','Page heatmaps')}${win}
+  let h=`<div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap">${tabBtn('sessions','Session replays')}${tabBtn('heat','Page heatmaps')}${tabBtn('leads','Recover carts')}${win}
     <span style="font-size:11.5px;color:var(--faint)">${L.total_sessions} recorded sessions · about 1 in 5 visitors is recorded · never keystrokes or typed text</span>
     <button class="raw-btn" style="margin-left:auto" onclick="try{localStorage.removeItem('_rpk')}catch{};RP.key=null;RP.list=null;renderReplay()">lock</button></div>`;
-  if(RP.tab==='sessions'){
+  if(RP.tab==='leads'){ h+='<div id="rpLeads"><div class="empty">Loading abandoned checkouts…</div></div>'; }
+  else if(RP.tab==='sessions'){
     h+=`<div id="rpPlayer"></div><div class="wv"><table><thead><tr><th>When (IST)</th><th>Device</th><th>Where</th><th>Network</th><th>Pages</th><th class="m">Length</th><th class="m">Events</th><th>Outcome</th><th></th></tr></thead><tbody>`;
     h+=L.sessions.length? L.sessions.map(s=>{ const c=s.ctx||{};
       const pages=s.paths.map(p=>rpEsc(p.length>26?p.slice(0,25)+'…':p)).join(' → ');
@@ -2688,6 +2689,7 @@ function rpPaint(){
   }
   box.innerHTML=h;
   if(RP.tab==='heat') rpHeat();
+  if(RP.tab==='leads') rpLeads();
 }
 
 /* ---------- replay ---------- */
@@ -2774,6 +2776,29 @@ function rpDraw(){
   if(s.hid){ g.fillStyle='rgba(0,0,0,.55)'; g.fillRect(0,0,W,H); g.fillStyle='#fff'; g.font='13px sans-serif'; g.fillText('visitor left this tab',W/2-62,H/2-6); }
   document.getElementById('rpClock').textContent=rpFmtDur(p.pt)+' / '+rpFmtDur(p.dur)+' · scrolled '+Math.max(0,Math.round(s.sy))+'px';
 }
+
+/* ---------- recover carts: abandoned checkouts that left a phone / email (private table) ---------- */
+function rpWA(phone,msg){ let d=String(phone||'').replace(/\D/g,''); if(d.length===10) d='91'+d; else if(d.length===11&&d[0]==='0') d='91'+d.slice(1); return 'https://wa.me/'+d+'?text='+encodeURIComponent(msg); }
+async function rpLeads(){
+  const out=document.getElementById('rpLeads'); if(!out) return;
+  try{
+    const d=await rpGet('a=leads&h='+Math.max(RP.hrs,168)); RP.leadsD=d;
+    const rows=d.leads.map(l=>{ const items=l.items||[]; const first=items[0]?items[0].name:'your glasses';
+      const nm=items.length?items.map(i=>rpEsc((i.name||'').split('|')[0].trim())+(i.qty>1?' ×'+i.qty:'')).join(', '):'—';
+      const msg=`Hi! You left ${first.split('|')[0].trim()} in your cart at Hashtag Eyewear. It's still waiting for you - complete your order here: https://hashtageyewears.com/cart`;
+      return `<tr style="${l.contacted?'opacity:.55':''}"><td class="mono">${rpIST(new Date(l.at).getTime())}</td>
+        <td style="max-width:300px">${nm}</td><td class="cell mono">₹${Math.round(l.total||0)}</td><td>${rpEsc([l.city,l.state].filter(Boolean).join(', '))}</td>
+        <td class="mono">${l.phone?`<a href="tel:${rpEsc(l.phone)}">${rpEsc(l.phone)}</a>`:'—'}</td>
+        <td class="mono">${l.email?`<a href="mailto:${rpEsc(l.email)}?subject=${encodeURIComponent('You left something in your cart')}">${rpEsc(l.email)}</a>`:'—'}</td>
+        <td>${l.phone?`<a class="raw-btn" target="_blank" rel="noopener" href="${rpWA(l.phone,msg)}">WhatsApp</a>`:''}</td>
+        <td>${l.contacted?`<span style="color:var(--faint);font-size:12px">contacted ${rpIST(new Date(l.contacted).getTime())}</span> <button class="raw-btn" onclick="rpMark('${l.id}',1)">undo</button>`:`<button class="raw-btn" onclick="rpMark('${l.id}')">mark contacted</button>`}</td></tr>`; }).join('');
+    out.innerHTML=`<div style="font-size:12.5px;margin-bottom:10px;line-height:1.6"><b>${d.leads.length}</b> abandoned checkouts with contact details and no order yet
+      · ${d.abandoned} abandoned in the period · ${d.with_contact} left a phone or email${d.already_bought?` · ${d.already_bought} later bought (hidden)`:''}.
+      <br><span style="color:var(--faint)">Details are held in a private table, shown only behind your key, and auto-deleted after 45 days. Contact only people who started a checkout, and give an easy way to opt out.</span></div>
+      <div class="wv"><table><thead><tr><th>Left at (IST)</th><th>Cart</th><th class="m">Value</th><th>Where</th><th>Phone</th><th>Email</th><th></th><th>Status</th></tr></thead><tbody>${rows||'<tr><td colspan=8 class="empty">No contact details captured yet. They appear as shoppers type a phone or email at checkout (after the updated checkout pixel is installed).</td></tr>'}</tbody></table></div>`;
+  }catch(e){ out.innerHTML='<div class="empty">Could not load: '+rpEsc(e.message)+'</div>'; }
+}
+async function rpMark(id,undo){ try{ await fetch(rpApi+'/api/replay?a=mark&id='+id+(undo?'&undo=1':'')+'&k='+encodeURIComponent(RP.key||''),{method:'POST'}); }catch{} rpLeads(); }
 
 /* ---------- heatmap ---------- */
 async function rpHeat(){

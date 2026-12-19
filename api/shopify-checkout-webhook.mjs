@@ -1,8 +1,10 @@
 // Shopify checkout receiver - POST /api/shopify-checkout-webhook?key=SECRET (same secret as orders).
 // Shopify admin -> Settings -> Notifications -> Webhooks -> "Checkout creation" AND "Checkout update"
 // (JSON) both point here. A checkout that never gets completed_at is an abandoned checkout.
-// Stores NO personal data: no name / email / phone / street address - only city + state.
+// abandoned_checkouts (public-readable) holds NO personal data - only city + state. Email / phone, when the shopper entered
+// them, go to the private abandoned_contacts table.
 import crypto from 'node:crypto';
+import { saveContact } from './_contact.mjs';
 const num = v => { const n = parseFloat(String(v ?? '').replace(/[^0-9.\-]/g, '')); return Number.isFinite(n) ? n : null; };
 const clip = (v, n) => v ? String(v).slice(0, n) : null;
 
@@ -71,6 +73,11 @@ export default async function handler(req, res) {
     body: JSON.stringify(rows)
   });
   if (!r.ok) return res.status(502).json({ error: 'supabase ' + r.status, detail: (await r.text()).slice(0, 200) });
+  for (const c of list) {
+    const id = Number(String(c?.id ?? '').match(/\d+/)?.[0]); if (!id) continue;
+    const ad = c.shipping_address || c.billing_address || {};
+    await saveContact(SUPABASE_URL, KEY, id, c.email, c.phone || ad.phone);
+  }
   await log('saved');
   return res.status(200).json({ ok: true, upserted: rows.length });
 }

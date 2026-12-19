@@ -7,6 +7,7 @@
 //
 //   a=list    &h=72            -> recent recorded sessions (+ device/network/city, bought?) and pages with recordings
 //   a=session &sid=...         -> one session: its context and every movement chunk, in order
+//   a=leads   &h=168           -> abandoned checkouts that left a phone/email (not yet bought) ; POST a=mark&id=N[&undo=1] marks contacted
 //   a=heat    &path=/&h=168&dev=mobile|desktop|all
 //                              -> click / attention / scroll-reach aggregates for one page, decoded server-side
 //
@@ -124,6 +125,29 @@ export default async function handler(req, res) {
       const curve = []; for (let d = 0; d <= Math.min(top, 30000); d += BUCKET) curve.push([d, depths.filter(v => v >= d).length]);
       return res.status(200).json({ path, dev, sessions: sess.size, clicks: nClicks, xb: XB, yb: YB, avg_vw: vwN ? Math.round(vwSum / vwN) : null, max_y: Math.max(maxY, top),
         click_bins: clicks, dwell_bins: dwell, reach: curve, top_elements: [...tops.entries()].sort((p, q) => q[1] - p[1]).slice(0, 15) });
+    }
+    if (a === 'leads') {   // abandoned checkouts that left an email / phone (private table)
+      const from = since(req.query.h || 168);
+      const ab = await sb(URL, KEY, `abandoned_checkouts?select=id,created_at,updated_at,total_price,items,line_items,discount_code,city,state,rum_session,raw&completed_at=is.null&created_at=gte.${from}&order=created_at.desc&limit=600`);
+      const ids = ab.map(x => x.id);
+      let cons = [];
+      for (let i = 0; i < ids.length; i += 120) cons = cons.concat(await sb(URL, KEY, `abandoned_contacts?select=checkout_id,email,phone,contacted_at&checkout_id=in.(${ids.slice(i, i + 120).join(',')})`));
+      const cm = new Map(cons.map(c => [String(c.checkout_id), c]));
+      const sess = [...new Set(ab.filter(x => cm.has(String(x.id)) && x.rum_session && safeId(x.rum_session)).map(x => x.rum_session))];
+      const bought = new Set();
+      for (let i = 0; i < sess.length; i += 100) { const part = '(' + sess.slice(i, i + 100).join(',') + ')';
+        (await sb(URL, KEY, `shop_orders?select=rum_session,inferred_session&or=(rum_session.in.${part},inferred_session.in.${part})&limit=300`).catch(() => [])).forEach(o => { bought.add(o.rum_session); bought.add(o.inferred_session); }); }
+      const leads = ab.filter(x => cm.has(String(x.id)) && !bought.has(x.rum_session)).map(x => { const c = cm.get(String(x.id));
+        return { id: x.id, at: x.created_at, upd: x.updated_at, total: x.total_price, items: x.line_items || [], code: x.discount_code, city: x.city, state: x.state,
+                 step: x.raw && x.raw.step, email: c.email, phone: c.phone, contacted: c.contacted_at }; });
+      return res.status(200).json({ leads, abandoned: ab.length, with_contact: cm.size, already_bought: cm.size - leads.length });
+    }
+    if (a === 'mark' && req.method === 'POST') {
+      const id = String(req.query.id || ''); if (!/^\d{1,19}$/.test(id)) return res.status(400).json({ error: 'id' });
+      const r = await fetch(`${URL}/rest/v1/abandoned_contacts?checkout_id=eq.${id}`, { method: 'PATCH', signal: AbortSignal.timeout(8000),
+        headers: { apikey: KEY, Authorization: 'Bearer ' + KEY, 'Content-Type': 'application/json', Prefer: 'return=minimal' },
+        body: JSON.stringify({ contacted_at: req.query.undo ? null : new Date().toISOString() }) });
+      return res.status(r.ok ? 200 : 502).json({ ok: r.ok });
     }
     return res.status(400).json({ error: 'a' });
   } catch (e) { return res.status(502).json({ error: String(e.message || e).slice(0, 120) }); }

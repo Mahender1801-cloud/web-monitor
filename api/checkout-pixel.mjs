@@ -1,7 +1,9 @@
 // Receiver for the Shopify custom checkout pixel (shopify-checkout-pixel.js).
 // POST /api/checkout-pixel  - public, CORS open (the pixel runs in a Shopify sandbox, origin "null").
-// Stores NO personal data. A checkout with no completed_at is an abandoned checkout.
+// Contact details (email / phone, only if the shopper typed them) go to the PRIVATE abandoned_contacts table, never to
+// abandoned_checkouts (which the public key can read). A checkout with no completed_at is an abandoned checkout.
 import crypto from 'node:crypto';
+import { saveContact } from './_contact.mjs';
 const num = v => { const n = parseFloat(v); return Number.isFinite(n) && n >= 0 && n < 1e7 ? n : null; };
 const clip = (v, n) => v ? String(v).slice(0, n) : null;
 const cors = res => { res.setHeader('Access-Control-Allow-Origin', '*'); res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS'); res.setHeader('Access-Control-Allow-Headers', 'Content-Type'); };
@@ -38,5 +40,6 @@ export default async function handler(req, res) {
   fetch(`${SUPABASE_URL}/rest/v1/webhook_log`, { method: 'POST', headers: { apikey: KEY, Authorization: 'Bearer ' + KEY, 'Content-Type': 'application/json', Prefer: 'return=minimal' },
     body: JSON.stringify({ endpoint: 'pixel', topic: clip(p.step, 40), outcome: r.ok ? 'saved' : 'error ' + r.status, had_sig: false, body_len: 0 }) }).catch(() => {});
   if (!r.ok) return res.status(502).json({ error: 'supabase ' + r.status });
+  if (p.email || p.phone) await saveContact(SUPABASE_URL, KEY, id, p.email, p.phone);
   return res.status(200).json({ ok: true });
 }
