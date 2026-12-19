@@ -298,7 +298,9 @@ async function syncReplace(t) {
   if (!rows.length) { console.log(`  ${t.name}: empty upstream`); return; }
   // Never let a smaller upstream erase the archive. If the source project was
   // recreated or pruned, the archive is the only complete copy.
-  const held = Number(psql(`select count(*) from public.${q(t.name)}`) || 0);
+  // A table not yet in the archive (first sync of a new table) simply holds 0 rows.
+  const exists = psql(`select to_regclass('public.${t.name}') is not null`) === 't';
+  const held = exists ? Number(psql(`select count(*) from public.${q(t.name)}`) || 0) : 0;
   if (rows.length < held) {
     console.error(`  ${t.name}: SKIPPED — upstream has ${rows.length} rows, archive holds ${held}`);
     return;
