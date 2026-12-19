@@ -1354,7 +1354,10 @@ function renderClickedNoOrder(){
     :'<tr><td colspan="3" style="color:var(--faint)">none yet</td></tr>';
 }
 function renderAbandoned(){
-  const rows=(DATA.abandoned||[]).filter(r=>Date.now()-new Date(r.created_at)>36e5); // >1h old = really abandoned
+  // The checkout pixel never sees the final "completed" step (Shiprocket handles payment), so a
+  // checkout whose browsing session later produced an order is not abandoned - drop those.
+  const orderedS=new Set(); (DATA.ordSess||[]).forEach(o=>{ if(o.rum_session) orderedS.add(o.rum_session); if(o.inferred_session) orderedS.add(o.inferred_session); });
+  const rows=(DATA.abandoned||[]).filter(r=>Date.now()-new Date(r.created_at)>36e5 && !(r.rum_session&&orderedS.has(r.rum_session))); // >1h old = really abandoned
   const t=document.getElementById('abTiles'), b=document.getElementById('abBody'); if(!t||!b) return;
   const val=rows.reduce((a,r)=>a+(+r.total_price||0),0);
   const tile=(l,v,n)=>`<div class="card"><h3>${l}</h3><div class="metric" style="color:var(--ink)">${v}</div><div class="metric-sub">${n}</div></div>`;
