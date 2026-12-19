@@ -3,7 +3,7 @@
 // Contact details (email / phone, only if the shopper typed them) go to the PRIVATE abandoned_contacts table, never to
 // abandoned_checkouts (which the public key can read). A checkout with no completed_at is an abandoned checkout.
 import crypto from 'node:crypto';
-import { saveContact } from './_contact.mjs';
+import { saveContact } from '../lib/contact.mjs';
 const num = v => { const n = parseFloat(v); return Number.isFinite(n) && n >= 0 && n < 1e7 ? n : null; };
 const clip = (v, n) => v ? String(v).slice(0, n) : null;
 const cors = res => { res.setHeader('Access-Control-Allow-Origin', '*'); res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS'); res.setHeader('Access-Control-Allow-Headers', 'Content-Type'); };

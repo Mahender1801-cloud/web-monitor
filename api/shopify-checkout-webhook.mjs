@@ -4,7 +4,7 @@
 // abandoned_checkouts (public-readable) holds NO personal data - only city + state. Email / phone, when the shopper entered
 // them, go to the private abandoned_contacts table.
 import crypto from 'node:crypto';
-import { saveContact } from './_contact.mjs';
+import { saveContact } from '../lib/contact.mjs';
 const num = v => { const n = parseFloat(String(v ?? '').replace(/[^0-9.\-]/g, '')); return Number.isFinite(n) ? n : null; };
 const clip = (v, n) => v ? String(v).slice(0, n) : null;
 
