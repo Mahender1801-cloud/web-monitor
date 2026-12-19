@@ -16,3 +16,4 @@ _*.mjs
 # shopper-behaviour model: session extract is large and regenerated
 insights/sessions.csv
 insights/extract.err
+docker/replay_key.txt

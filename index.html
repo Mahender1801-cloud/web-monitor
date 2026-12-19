@@ -726,6 +726,10 @@ select:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
         </p>
       </section>
 
+      <section class="view" data-view="replay">
+        <div id="rpBody"><div class="empty">Loading…</div></div>
+      </section>
+
       <!-- REPORT -->
       <section class="view" data-view="report">
         <div class="toolbar" style="justify-content:flex-end;margin-bottom:12px">
@@ -985,6 +989,7 @@ function buildNav(){
     ${navBtn('live','Live Data','⚡')}
     ${navBtn('purchases','Purchases','🛒')}
     ${navBtn('visitors','Visitors','👣')}
+    ${navBtn('replay','Replay & Heatmap','🎬')}
     ${navBtn('health','Health','🩺')}
     ${navBtn('brands','Top brands','🏆')}
     ${navBtn('report','Report','📄')}
@@ -1060,10 +1065,10 @@ function toggleSide(force){
   document.getElementById('side').classList.toggle('open', open);
   document.getElementById('backdrop').classList.toggle('on', open);
 }
-const TITLES={summary:['Summary','Real-user performance across the store'],webvitals:['Web Vitals','Live from your visitors · PageSpeed as cross-check'],live:['Live Data','Raw events streaming from real visitors'],purchases:['Purchases','Real orders · what each buyer actually experienced'],visitors:['Visitors','Every visitor’s footprint · pages, time, source · click to see their path'],health:['Health','Anomalies, breakage, vendors, catalog &amp; the real purchase path'],brands:['Top brands','How this store compares with the leading eyewear retailers'],report:['Report','A brief you can send — findings, cost, and the next three actions'],monitors:['Monitors','Per-page Web Vitals by device · 10-day daily sparklines'],webscore:['Web Score','Score & compare any URL — no PageSpeed API needed']};
+const TITLES={summary:['Summary','Real-user performance across the store'],webvitals:['Web Vitals','Live from your visitors · PageSpeed as cross-check'],live:['Live Data','Raw events streaming from real visitors'],purchases:['Purchases','Real orders · what each buyer actually experienced'],replay:['Replay & Heatmap','Watch real sessions move · see where people tap and how far they scroll'],visitors:['Visitors','Every visitor’s footprint · pages, time, source · click to see their path'],health:['Health','Anomalies, breakage, vendors, catalog &amp; the real purchase path'],brands:['Top brands','How this store compares with the leading eyewear retailers'],report:['Report','A brief you can send — findings, cost, and the next three actions'],monitors:['Monitors','Per-page Web Vitals by device · 10-day daily sparklines'],webscore:['Web Score','Score & compare any URL — no PageSpeed API needed']};
 function setTitle(t,s){document.getElementById('vtitle').textContent=t;document.getElementById('vsub').textContent=s;}
 function showView(v){document.querySelectorAll('.view').forEach(s=>s.classList.toggle('on', s.dataset.view===v));}
-function renderView(v){ if(v==='summary')renderSummary(); if(v==='webvitals'){renderCWV();renderWVLive();renderWV();} if(v==='live')renderLive(); if(v==='purchases')renderPurchases(); if(v==='visitors')renderVisitors(); if(v==='health')renderHealth(); if(v==='brands')renderBrands(); if(v==='report')renderReport(); if(v==='monitors')renderMonitors(); if(v==='webscore')renderWebScore(); if(v==='task')renderTask(); }
+function renderView(v){ if(v==='replay')renderReplay(); if(v==='summary')renderSummary(); if(v==='webvitals'){renderCWV();renderWVLive();renderWV();} if(v==='live')renderLive(); if(v==='purchases')renderPurchases(); if(v==='visitors')renderVisitors(); if(v==='health')renderHealth(); if(v==='brands')renderBrands(); if(v==='report')renderReport(); if(v==='monitors')renderMonitors(); if(v==='webscore')renderWebScore(); if(v==='task')renderTask(); }
 
 /* ===================== WEB SCORE (scores any URL via /api/score, no PSI API) === */
 const scoreColor=s=>s==null?'na':(s>=90?'good':s>=50?'warn':'poor');
@@ -2613,6 +2618,195 @@ async function showJourney(key, txn, field){
     if(!lines.length) h+='<div style="font-size:11.5px;color:var(--faint);margin-top:8px">Product bought is shown for orders received after this update.</div>';
     body.innerHTML=h;
   }catch(e){ body.innerHTML='<div class="empty">Could not load journey: '+e.message+'</div>'; }
+}
+
+/* ===================== REPLAY + HEATMAP =====================
+   Reads /api/replay (private, key-gated: the movement tables have no public policy). Nothing here ever
+   sees keystrokes or typed text - the recorder never collects them. */
+const RP={key:null,list:null,sel:null,play:null,heat:null,tab:'sessions',hrs:72};
+const rpEsc=x=>String(x==null?'':x).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const rpApi=location.protocol.startsWith('http')?location.origin:'https://web-monitor-weld.vercel.app';
+async function rpGet(q){
+  const r=await fetch(rpApi+'/api/replay?'+q+'&k='+encodeURIComponent(RP.key||''),{cache:'no-store'});
+  if(r.status===401){ RP.key=null; try{localStorage.removeItem('_rpk');}catch{} throw new Error('Wrong key'); }
+  if(!r.ok) throw new Error('Server '+r.status);
+  return r.json();
+}
+function rpFmtDur(ms){ const s=Math.round(ms/1000); return s<60? s+'s' : Math.floor(s/60)+'m '+String(s%60).padStart(2,'0')+'s'; }
+function rpIST(ms){ return new Date(ms).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',hour12:true}); }
+
+function renderReplay(){
+  const box=document.getElementById('rpBody'); if(!box) return;
+  if(!RP.key){ try{ RP.key=localStorage.getItem('_rpk')||null; }catch{} }
+  if(!RP.key){
+    box.innerHTML=`<div class="empty" style="padding:26px;text-align:center;line-height:1.7">
+      <b>Session recordings are private.</b><br>Enter the replay key to unlock this page (it stays in this browser only).<br>
+      <input id="rpKeyIn" type="password" autocomplete="off" placeholder="replay key" style="margin-top:10px;padding:9px 11px;border:1px solid var(--line,#ddd);border-radius:8px;width:260px">
+      <button class="raw-btn" style="margin-left:6px" onclick="rpSaveKey()">Unlock</button><div id="rpKeyErr" style="color:#c0392b;font-size:12px;margin-top:8px"></div></div>`;
+    return;
+  }
+  if(!RP.list){ box.innerHTML='<div class="empty">Loading recorded sessions…</div>'; rpLoadList(); return; }
+  rpPaint();
+}
+async function rpSaveKey(){
+  const v=(document.getElementById('rpKeyIn').value||'').trim(); if(!v) return;
+  RP.key=v; try{ localStorage.setItem('_rpk',v); }catch{}
+  RP.list=null; renderReplay();
+}
+async function rpLoadList(){
+  try{ RP.list=await rpGet('a=list&h='+RP.hrs); rpPaint(); }
+  catch(e){ const box=document.getElementById('rpBody'); RP.list=null;
+    if(!RP.key){ renderReplay(); const er=document.getElementById('rpKeyErr'); if(er) er.textContent=e.message; }
+    else box.innerHTML='<div class="empty">Could not load: '+rpEsc(e.message)+' <button class="raw-btn" onclick="renderReplay()">retry</button></div>'; }
+}
+function rpTab(t){ rpStop(); RP.tab=t; rpPaint(); }
+function rpPaint(){
+  const L=RP.list, box=document.getElementById('rpBody'); if(!L||!box) return;
+  const tabBtn=(id,l)=>`<button class="raw-btn" style="${RP.tab===id?'font-weight:700;background:rgba(0,0,0,.08)':''}" onclick="rpTab('${id}')">${l}</button>`;
+  const win=`<select onchange="RP.hrs=+this.value;RP.list=null;renderReplay()" style="padding:6px 8px;border-radius:8px;border:1px solid var(--line,#ddd)">${[[24,'last 24 h'],[72,'last 3 days'],[168,'last 7 days']].map(([v,l])=>`<option value="${v}"${RP.hrs===v?' selected':''}>${l}</option>`).join('')}</select>`;
+  let h=`<div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap">${tabBtn('sessions','Session replays')}${tabBtn('heat','Page heatmaps')}${win}
+    <span style="font-size:11.5px;color:var(--faint)">${L.total_sessions} recorded sessions · about 1 in 5 visitors is recorded · never keystrokes or typed text</span>
+    <button class="raw-btn" style="margin-left:auto" onclick="try{localStorage.removeItem('_rpk')}catch{};RP.key=null;RP.list=null;renderReplay()">lock</button></div>`;
+  if(RP.tab==='sessions'){
+    h+=`<div id="rpPlayer"></div><div class="wv"><table><thead><tr><th>When (IST)</th><th>Device</th><th>Where</th><th>Network</th><th>Pages</th><th class="m">Length</th><th class="m">Events</th><th>Outcome</th><th></th></tr></thead><tbody>`;
+    h+=L.sessions.length? L.sessions.map(s=>{ const c=s.ctx||{};
+      const pages=s.paths.map(p=>rpEsc(p.length>26?p.slice(0,25)+'…':p)).join(' → ');
+      return `<tr><td class="mono">${rpIST(s.t0)}</td><td>${rpEsc((c.device||'')+' · '+(c.browser||'')+' '+(c.os||''))}</td><td>${rpEsc([c.city,c.region].filter(Boolean).join(', '))}</td>
+        <td class="mono">${rpEsc(c.net_type||'—')}${c.rtt!=null?' · '+c.rtt+'ms':''}</td><td style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${rpEsc(s.paths.join(' → '))}">${pages}</td>
+        <td class="cell mono">${rpFmtDur(s.ms)}</td><td class="cell mono">${s.events.toLocaleString()}</td>
+        <td>${s.order?`<b style="color:#1a7f37">Bought ${rpEsc(s.order.n)} · ₹${Math.round(s.order.v)}</b>`:'<span style="color:var(--faint)">browsed</span>'}</td>
+        <td><button class="raw-btn" onclick="rpOpen('${s.sid}')">▶ replay</button></td></tr>`; }).join('')
+      : '<tr><td colspan=9 class="empty">No recorded sessions in this window yet.</td></tr>';
+    h+='</tbody></table></div>';
+  } else {
+    const sel=RP.heatPath||(L.paths[0]&&L.paths[0].path)||'/';
+    h+=`<div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
+      <select id="hmPath" style="padding:6px 8px;border-radius:8px;border:1px solid var(--line,#ddd);max-width:420px">${L.paths.map(p=>`<option value="${rpEsc(p.path)}"${p.path===sel?' selected':''}>${rpEsc(p.path.length>60?p.path.slice(0,59)+'…':p.path)}  (${p.sessions} sessions)</option>`).join('')}</select>
+      <select id="hmDev" style="padding:6px 8px;border-radius:8px;border:1px solid var(--line,#ddd)"><option value="mobile">mobile</option><option value="desktop">desktop</option><option value="all">all devices</option></select>
+      <select id="hmMode" style="padding:6px 8px;border-radius:8px;border:1px solid var(--line,#ddd)"><option value="clicks">taps &amp; clicks</option><option value="dwell">attention (pointer / finger time)</option></select>
+      <button class="raw-btn" onclick="rpHeat()">Show heatmap</button></div><div id="hmOut"><div class="empty">Pick a page and press <b>Show heatmap</b>.</div></div>`;
+  }
+  box.innerHTML=h;
+  if(RP.tab==='heat') rpHeat();
+}
+
+/* ---------- replay ---------- */
+function rpDecode(chunks){
+  const out=[];
+  for(const c of chunks){
+    let t=c.t0,x=0,y=0,sy=0,vw=0,vh=0;
+    for(const e of c.ev){ if(!Array.isArray(e)) continue; t+=e[1]||0; const o={t,path:c.path};
+      switch(e[0]){
+        case 0: x+=e[2]||0; y+=e[3]||0; o.k='m'; o.x=x; o.y=y; break;
+        case 1: sy+=e[2]||0; o.k='s'; o.sy=sy; break;
+        case 2: o.k='c'; o.x=e[2]; o.y=e[3]; o.el=e[4]||''; break;
+        case 3: o.k=e[2]===0?'d':e[2]===1?'u':'x'; o.x=e[3]; o.y=e[4]; o.pty=e[5]; break;
+        case 4: o.k='z'; o.vw=e[2]; o.vh=e[3]; break;
+        case 5: o.k='h'; o.el=e[2]||''; break;
+        case 6: o.k='v'; o.s=e[2]; o.el=e[3]||''; break;
+        default: continue; }
+      out.push(o); }
+  }
+  out.sort((a,b)=>a.t-b.t);
+  // play-time: long idle gaps (backgrounded tab, reading) are squeezed to 0.4 s so the replay stays watchable
+  let pt=0; out.forEach((o,i)=>{ if(i){ const g=o.t-out[i-1].t; pt+= g>2500?400:g; } o.pt=pt; });
+  return out;
+}
+function rpStop(){ if(RP.play&&RP.play.raf) cancelAnimationFrame(RP.play.raf); RP.play=null; }
+async function rpOpen(sid){
+  rpStop(); const el=document.getElementById('rpPlayer'); if(!el) return;
+  el.innerHTML='<div class="empty">Loading recording…</div>'; el.scrollIntoView({behavior:'smooth',block:'start'});
+  try{
+    const d=await rpGet('a=session&sid='+encodeURIComponent(sid)); const ev=rpDecode(d.chunks);
+    if(!ev.length){ el.innerHTML='<div class="empty">This recording has no movement.</div>'; return; }
+    const c=d.ctx||{}; let vw=c.viewport_w||390, vh=c.viewport_h||780; const z=ev.find(e=>e.k==='z'); if(z){ vw=z.vw; vh=z.vh; }
+    const mob=vw<700, maxW=mob?300:620, maxH=mob?560:380, k=Math.min(maxW/vw,maxH/vh);
+    const moments=[]; let lp=null;
+    ev.forEach((o,i)=>{ if(o.path!==lp){ moments.push({i,pt:o.pt,t:o.t,txt:'Page: '+o.path,c:'#2563eb'}); lp=o.path; }
+      if(o.k==='c') moments.push({i,pt:o.pt,t:o.t,txt:'Tapped '+(o.el||'page'),c:'#c0392b'});
+      else if(o.k==='v'&&o.s===0) moments.push({i,pt:o.pt,t:o.t,txt:'Left the tab',c:'#888'});
+      else if(o.k==='v'&&o.s===1) moments.push({i,pt:o.pt,t:o.t,txt:'Came back',c:'#888'});
+      else if(o.k==='v'&&o.s===2) moments.push({i,pt:o.pt,t:o.t,txt:'Focused a form field ('+(o.el||'')+')',c:'#b7791f'}); });
+    RP.play={ev,k,vw,vh,W:Math.round(vw*k),H:Math.round(vh*k),dur:ev[ev.length-1].pt,pt:0,i:-1,playing:false,speed:2,last:0,st:{x:null,y:0,sy:0,path:ev[0].path,hid:false},sid,moments};
+    el.innerHTML=`<div class="wv" style="padding:14px;margin-bottom:14px"><div style="display:flex;gap:18px;flex-wrap:wrap">
+      <div><canvas id="rpCv" width="${RP.play.W}" height="${RP.play.H}" style="border:1px solid var(--line,#ccc);border-radius:10px;background:#fafafa;display:block"></canvas>
+        <div style="display:flex;gap:8px;align-items:center;margin-top:8px;width:${RP.play.W}px">
+          <button class="raw-btn" id="rpPP" onclick="rpToggle()">⏸</button>
+          <input id="rpSeek" type="range" min="0" max="${Math.round(RP.play.dur)}" value="0" style="flex:1" oninput="rpSeekTo(+this.value)">
+          <select onchange="RP.play.speed=+this.value" style="padding:4px"><option>1</option><option selected>2</option><option>4</option><option>8</option></select>×
+        </div><div id="rpClock" class="mono" style="font-size:12px;color:var(--muted);margin-top:4px"></div></div>
+      <div style="flex:1;min-width:260px"><div style="font-size:12.5px;line-height:1.6;margin-bottom:8px"><b>${rpEsc(c.device||'')} · ${rpEsc(c.browser||'')} ${rpEsc(c.os||'')}</b> · ${vw}×${vh}px · ${rpEsc(c.net_type||'?')} ${c.downlink!=null?c.downlink+' Mbps':''} ${c.rtt!=null?'· '+c.rtt+' ms':''}<br>
+        ${rpEsc([c.city,c.region,c.country].filter(Boolean).join(', '))} · ${rpEsc(c.languages||'')} · ${c.cpu_cores||'?'} cores · ${c.device_memory||'?'} GB · from ${rpEsc((c.referrer||'direct').slice(0,60))}</div>
+        <div style="font-size:11.5px;color:var(--faint);margin-bottom:6px">Key moments — click to jump</div>
+        <div style="max-height:${Math.max(240,RP.play.H-70)}px;overflow:auto;border:1px solid var(--line,#e5e5e5);border-radius:8px">${moments.map((m,n)=>`<div onclick="rpSeekTo(${Math.round(m.pt)})" style="padding:5px 9px;cursor:pointer;font-size:12px;border-bottom:1px solid rgba(0,0,0,.05)"><span class="mono" style="color:var(--faint)">${rpFmtDur(m.pt)}</span> <span style="color:${m.c}">●</span> ${rpEsc(m.txt)}</div>`).join('')}</div></div>
+      <button class="raw-btn" style="align-self:flex-start" onclick="rpStop();document.getElementById('rpPlayer').innerHTML=''">✕ close</button></div></div>`;
+    RP.play.playing=true; RP.play.last=performance.now(); RP.play.raf=requestAnimationFrame(rpFrame);
+  }catch(e){ el.innerHTML='<div class="empty">Could not load recording: '+rpEsc(e.message)+'</div>'; }
+}
+function rpToggle(){ const p=RP.play; if(!p) return; if(p.pt>=p.dur) rpSeekTo(0); p.playing=!p.playing; p.last=performance.now(); document.getElementById('rpPP').textContent=p.playing?'⏸':'▶'; if(p.playing) p.raf=requestAnimationFrame(rpFrame); }
+function rpSeekTo(pt){ const p=RP.play; if(!p) return; p.pt=Math.max(0,Math.min(pt,p.dur)); p.i=-1; p.st={x:null,y:0,sy:0,path:p.ev[0].path,hid:false}; rpAdvance(); rpDraw(); document.getElementById('rpSeek').value=Math.round(p.pt); }
+function rpAdvance(){
+  const p=RP.play, ev=p.ev, s=p.st;
+  while(p.i+1<ev.length && ev[p.i+1].pt<=p.pt){ const o=ev[++p.i]; s.path=o.path;
+    if(o.k==='m'||o.k==='d'||o.k==='u'||o.k==='c'){ s.x=o.x; s.y=o.y; if(o.k==='d'||o.k==='u') s.touch=(o.pty===1); }
+    else if(o.k==='s') s.sy=o.sy; else if(o.k==='v'){ if(o.s===0) s.hid=true; if(o.s===1) s.hid=false; }
+    else if(o.k==='z'){ s.vh=o.vh; } }
+}
+function rpFrame(now){
+  const p=RP.play; if(!p||!document.getElementById('rpCv')){ return; }
+  if(p.playing){ p.pt+=(now-p.last)*p.speed; p.last=now; if(p.pt>=p.dur){ p.pt=p.dur; p.playing=false; document.getElementById('rpPP').textContent='▶'; } rpAdvance(); document.getElementById('rpSeek').value=Math.round(p.pt); }
+  rpDraw(); if(p.playing) p.raf=requestAnimationFrame(rpFrame);
+}
+function rpDraw(){
+  const p=RP.play, cv=document.getElementById('rpCv'); if(!p||!cv) return; const g=cv.getContext('2d'), k=p.k, s=p.st, W=p.W, H=p.H;
+  g.clearRect(0,0,W,H); g.fillStyle='#fafafa'; g.fillRect(0,0,W,H);
+  // ruler: horizontal lines every 100 page-px, moving with the scroll, so scrolling is visible without the page itself
+  g.font='10px monospace'; g.textBaseline='top'; g.strokeStyle='rgba(0,0,0,.07)'; g.fillStyle='rgba(0,0,0,.35)';
+  for(let d=Math.floor(s.sy/100)*100; (d-s.sy)*k<H; d+=100){ const y=(d-s.sy)*k; g.beginPath(); g.moveTo(0,y); g.lineTo(W,y); g.stroke(); if(d%500===0) g.fillText(d+'px',4,y+2); }
+  g.fillStyle='rgba(37,99,235,.9)'; g.font='11px sans-serif'; g.fillText(s.path.length>44?s.path.slice(0,43)+'…':s.path,8,H-16);
+  // trail: last second of movement
+  const ev=p.ev; let j=p.i; const pts=[]; while(j>=0 && ev[j].pt>=p.pt-1000){ if(ev[j].k==='m') pts.push(ev[j]); j--; }
+  for(let n=pts.length-1;n>0;n--){ const a=pts[n],b=pts[n-1], age=(p.pt-b.pt)/1000; g.strokeStyle=`rgba(220,38,38,${Math.max(0,.75-age*.7)})`; g.lineWidth=2; g.beginPath(); g.moveTo(a.x*k,a.y*k); g.lineTo(b.x*k,b.y*k); g.stroke(); }
+  // tap ripples (last 700 ms) and the label of the latest tap
+  let lastC=null; for(let q=p.i;q>=0&&ev[q].pt>=p.pt-2000;q--){ const o=ev[q]; if(o.k==='c'){ if(!lastC) lastC=o; const a=(p.pt-o.pt)/700; if(a<1){ g.strokeStyle=`rgba(220,38,38,${1-a})`; g.lineWidth=2; g.beginPath(); g.arc(o.x*k,o.y*k,6+a*26,0,7); g.stroke(); } } }
+  if(s.x!=null){ g.fillStyle=s.touch?'rgba(220,38,38,.35)':'#111'; g.beginPath(); g.arc(s.x*k,s.y*k,s.touch?14:4,0,7); g.fill(); if(s.touch){ g.fillStyle='#dc2626'; g.beginPath(); g.arc(s.x*k,s.y*k,4,0,7); g.fill(); } }
+  if(lastC){ g.font='11px sans-serif'; const t='tap: '+lastC.el, tw=g.measureText(t).width+10, tx=Math.min(Math.max(4,lastC.x*k-tw/2),W-tw-4), ty=Math.max(4,lastC.y*k-30); g.fillStyle='rgba(17,17,17,.88)'; g.fillRect(tx,ty,tw,18); g.fillStyle='#fff'; g.fillText(t,tx+5,ty+3); }
+  if(s.hid){ g.fillStyle='rgba(0,0,0,.55)'; g.fillRect(0,0,W,H); g.fillStyle='#fff'; g.font='13px sans-serif'; g.fillText('visitor left this tab',W/2-62,H/2-6); }
+  document.getElementById('rpClock').textContent=rpFmtDur(p.pt)+' / '+rpFmtDur(p.dur)+' · scrolled '+Math.round(s.sy)+'px';
+}
+
+/* ---------- heatmap ---------- */
+async function rpHeat(){
+  const out=document.getElementById('hmOut'); if(!out) return;
+  const path=document.getElementById('hmPath').value, dev=document.getElementById('hmDev').value, mode=document.getElementById('hmMode').value;
+  RP.heatPath=path; out.innerHTML='<div class="empty">Building heatmap…</div>';
+  try{ const d=await rpGet('a=heat&path='+encodeURIComponent(path)+'&dev='+dev+'&h='+RP.hrs); RP.heat=d; rpDrawHeat(d,mode,out);
+    document.getElementById('hmPath').value=path; document.getElementById('hmDev').value=dev; document.getElementById('hmMode').value=mode;
+    ['hmPath','hmDev','hmMode'].forEach(id=>{ const e=document.getElementById(id); if(e) e.onchange=rpHeat; });
+  }catch(e){ out.innerHTML='<div class="empty">Could not build: '+rpEsc(e.message)+'</div>'; }
+}
+function rpDrawHeat(d,mode,out){
+  if(!d.sessions){ out.innerHTML='<div class="empty">No recorded sessions on this page for that device in the window.</div>'; return; }
+  const avg=d.avg_vw||390, W=avg>700?640:320, k=W/avg, YB=d.yb*k, H=Math.ceil(Math.min(Math.max(d.max_y,700),9000)*k);
+  const bins=mode==='clicks'?d.click_bins:d.dwell_bins, keys=Object.keys(bins); let max=1; keys.forEach(q=>{ if(bins[q]>max) max=bins[q]; });
+  const off=document.createElement('canvas'); off.width=W; off.height=H; const og=off.getContext('2d'); const R=Math.max(12,(W/d.xb)*1.9);
+  keys.forEach(q=>{ const [xb,yb]=q.split(',').map(Number); const cx=(xb+.5)*W/d.xb, cy=(yb+.5)*YB, a=Math.min(1,Math.pow(bins[q]/max,.55)*.95);
+    const gr=og.createRadialGradient(cx,cy,0,cx,cy,R); gr.addColorStop(0,`rgba(0,0,0,${a})`); gr.addColorStop(1,'rgba(0,0,0,0)'); og.fillStyle=gr; og.fillRect(cx-R,cy-R,R*2,R*2); });
+  const img=og.getImageData(0,0,W,H), px=img.data, pal=document.createElement('canvas'); pal.width=1; pal.height=256; const pg=pal.getContext('2d'), lg=pg.createLinearGradient(0,0,0,256);
+  [[0,'#2c7bb6'],[.25,'#00a6ca'],[.5,'#fdd835'],[.75,'#f57c00'],[1,'#c62828']].forEach(([s,c])=>lg.addColorStop(s,c)); pg.fillStyle=lg; pg.fillRect(0,0,1,256); const lut=pg.getImageData(0,0,1,256).data;
+  for(let i=0;i<px.length;i+=4){ const a=px[i+3]; if(!a){ continue; } const q=Math.min(255,a); px[i]=lut[q*4]; px[i+1]=lut[q*4+1]; px[i+2]=lut[q*4+2]; px[i+3]=Math.min(235,60+q*.75); }
+  og.putImageData(img,0,0);
+  const cv=document.createElement('canvas'); cv.width=W; cv.height=H; const g=cv.getContext('2d'); g.fillStyle='#fafafa'; g.fillRect(0,0,W,H);
+  g.font='10px monospace'; g.textBaseline='top'; for(let y=0;y*k<H;y+=100){ g.strokeStyle=y%500?'rgba(0,0,0,.05)':'rgba(0,0,0,.14)'; g.beginPath(); g.moveTo(0,y*k); g.lineTo(W,y*k); g.stroke(); if(y%500===0){ g.fillStyle='rgba(0,0,0,.4)'; g.fillText(y+'px',3,y*k+2); } }
+  g.drawImage(off,0,0);
+  const top0=d.reach.length?d.reach[0][1]:1;
+  out.innerHTML=`<div style="font-size:12.5px;margin-bottom:10px"><b>${rpEsc(d.path)}</b> · ${d.sessions} recorded sessions · ${d.clicks} taps/clicks · ${d.dev} · each pixel row is real page distance from the top (the live site can't be embedded, so the page itself is not drawn)</div>
+    <div style="display:flex;gap:22px;flex-wrap:wrap;align-items:flex-start"><div style="max-height:760px;overflow:auto;border:1px solid var(--line,#ccc);border-radius:10px" id="hmWrap"></div>
+    <div style="flex:1;min-width:260px"><div style="font-size:11.5px;color:var(--faint);margin:0 0 6px">How far down they scrolled (share of sessions that reached it)</div>
+      <div style="max-height:300px;overflow:auto;border:1px solid var(--line,#e5e5e5);border-radius:8px;padding:6px 8px">${d.reach.filter((r,i)=>i%2===0).map(([y,n])=>{ const pc=top0?Math.round(n/top0*100):0; return `<div style="display:flex;gap:8px;align-items:center;font-size:11.5px"><span class="mono" style="width:56px;color:var(--faint)">${y}px</span><div style="flex:1;background:rgba(0,0,0,.06);height:9px;border-radius:5px"><div style="width:${pc}%;height:100%;background:#2563eb;border-radius:5px"></div></div><span class="mono" style="width:34px;text-align:right">${pc}%</span></div>`; }).join('')}</div>
+      <div style="font-size:11.5px;color:var(--faint);margin:14px 0 6px">Most tapped elements</div>
+      <div style="border:1px solid var(--line,#e5e5e5);border-radius:8px">${d.top_elements.length?d.top_elements.map(([e,n])=>`<div style="display:flex;justify-content:space-between;gap:10px;padding:5px 9px;font-size:12px;border-bottom:1px solid rgba(0,0,0,.05)"><span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${rpEsc(e)}</span><b>${n}</b></div>`).join(''):'<div class="empty">No taps yet.</div>'}</div></div></div>`;
+  document.getElementById('hmWrap').appendChild(cv);
 }
 
 /* ===================== DATA LOAD ==================

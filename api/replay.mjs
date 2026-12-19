@@ -1,0 +1,130 @@
+// GET /api/replay?k=KEY&a=list|session|heat   -  PRIVATE read access to session recordings.
+//
+// The movement tables have row-level security with NO public policy, so the dashboard's public anon key can
+// never read them. This endpoint is the only reader, and it demands a key:
+//     KEY = first 24 hex chars of sha256('replay|' + SUPABASE_SERVICE_KEY)
+// (derived, so nothing new has to be configured in Vercel; it changes if the service key is rotated).
+//
+//   a=list    &h=72            -> recent recorded sessions (+ device/network/city, bought?) and pages with recordings
+//   a=session &sid=...         -> one session: its context and every movement chunk, in order
+//   a=heat    &path=/&h=168&dev=mobile|desktop|all
+//                              -> click / attention / scroll-reach aggregates for one page, decoded server-side
+//
+// Event format is documented at the top of the SESSION CONTEXT + MOVEMENT RECORDER in webvitals.js.
+import crypto from 'node:crypto';
+
+const sb = (URL, KEY, path) => fetch(`${URL}/rest/v1/${path}`, { signal: AbortSignal.timeout(20000),
+  headers: { apikey: KEY, Authorization: 'Bearer ' + KEY } }).then(async r => { if (!r.ok) throw new Error(path.split('?')[0] + ' ' + r.status); return r.json(); });
+const safeId = s => /^[A-Za-z0-9_-]{8,64}$/.test(s);
+const since = h => new Date(Date.now() - Math.min(Math.max(+h || 72, 1), 24 * 14) * 3600e3).toISOString();
+
+// Walk one chunk's events, calling back with page-space coordinates. State resets at every chunk start
+// (the recorder writes absolute values first in each chunk).
+function walk(evs, cb) {
+  let x = 0, y = 0, sy = 0, sx = 0, vw = 0, vh = 0, t = 0;
+  for (const e of evs) {
+    if (!Array.isArray(e)) continue;
+    t += e[1] || 0;
+    switch (e[0]) {
+      case 0: { const dt = e[1] || 0; x += e[2] || 0; y += e[3] || 0; cb('move', { x, y, sy, sx, vw, vh, t, dt }); break; }
+      case 1: sy += e[2] || 0; sx += e[3] || 0; cb('scroll', { sy, sx, vw, vh, t }); break;
+      case 2: cb('click', { x: e[2], y: e[3], sy, sx, vw, vh, t, el: e[4] }); break;
+      case 4: vw = e[2] || vw; vh = e[3] || vh; break;
+    }
+  }
+}
+const parse = s => { try { const a = JSON.parse(s); return Array.isArray(a) ? a : []; } catch { return []; } };
+
+export default async function handler(req, res) {
+  res.setHeader('Cache-Control', 'no-store');
+  const { SUPABASE_URL: URL, SUPABASE_SERVICE_KEY: KEY } = process.env;
+  if (!URL || !KEY) return res.status(500).json({ error: 'missing env' });
+  const want = crypto.createHash('sha256').update('replay|' + KEY).digest('hex').slice(0, 24);
+  const got = String(req.query.k || req.headers['x-replay-key'] || '');
+  const ok = got.length === want.length && crypto.timingSafeEqual(Buffer.from(got), Buffer.from(want));
+  if (!ok) return res.status(401).json({ error: 'key' });
+
+  try {
+    const a = req.query.a || 'list';
+
+    if (a === 'list') {
+      const from = since(req.query.h);
+      const rows = await sb(URL, KEY, `movement_chunks?select=session_id,seq,path,t0_ms,dur_ms,n&created_at=gte.${from}&order=created_at.desc&limit=12000`);
+      const S = new Map(), paths = new Map();
+      for (const r of rows) {
+        let s = S.get(r.session_id); if (!s) S.set(r.session_id, s = { sid: r.session_id, chunks: 0, events: 0, ms: 0, t0: r.t0_ms, paths: new Set() });
+        s.chunks++; s.events += r.n || 0; s.ms += r.dur_ms || 0; s.t0 = Math.min(s.t0, r.t0_ms); s.paths.add(r.path);
+        const p = paths.get(r.path) || { path: r.path, chunks: 0, sessions: new Set() }; p.chunks++; p.sessions.add(r.session_id); paths.set(r.path, p);
+      }
+      const list = [...S.values()].sort((p, q) => q.t0 - p.t0).slice(0, 120);
+      const ids = list.map(s => s.sid).filter(safeId);
+      let ctx = [], ord = [];
+      if (ids.length) {
+        const inl = '(' + ids.join(',') + ')';
+        [ctx, ord] = await Promise.all([
+          sb(URL, KEY, `session_context?select=session_id,device,browser,os,city,region,country,net_type,downlink,rtt,viewport_w,viewport_h,first_path,referrer&session_id=in.${inl}`),
+          sb(URL, KEY, `shop_orders?select=order_number,total_price,rum_session,inferred_session&or=(rum_session.in.${inl},inferred_session.in.${inl})&limit=200`).catch(() => [])
+        ]);
+      }
+      const cm = new Map(ctx.map(c => [c.session_id, c]));
+      const om = new Map(); ord.forEach(o => { if (o.rum_session) om.set(o.rum_session, o); if (o.inferred_session && !om.has(o.inferred_session)) om.set(o.inferred_session, o); });
+      return res.status(200).json({
+        sessions: list.map(s => ({ sid: s.sid, t0: s.t0, ms: s.ms, events: s.events, chunks: s.chunks, paths: [...s.paths].slice(0, 6),
+          ctx: cm.get(s.sid) || null, order: om.get(s.sid) ? { n: om.get(s.sid).order_number, v: om.get(s.sid).total_price } : null })),
+        paths: [...paths.values()].map(p => ({ path: p.path, chunks: p.chunks, sessions: p.sessions.size })).sort((p, q) => q.sessions - p.sessions).slice(0, 40),
+        total_sessions: S.size
+      });
+    }
+
+    if (a === 'session') {
+      const sid = String(req.query.sid || ''); if (!safeId(sid)) return res.status(400).json({ error: 'sid' });
+      const [ctx, chunks] = await Promise.all([
+        sb(URL, KEY, `session_context?session_id=eq.${sid}&select=*&limit=1`),
+        sb(URL, KEY, `movement_chunks?session_id=eq.${sid}&select=seq,path,t0_ms,dur_ms,n,ev&order=seq.asc&limit=400`)
+      ]);
+      return res.status(200).json({ ctx: ctx[0] || null, chunks: chunks.map(c => ({ seq: c.seq, path: c.path, t0: c.t0_ms, dur: c.dur_ms, ev: parse(c.ev) })) });
+    }
+
+    if (a === 'heat') {
+      const path = String(req.query.path || '/').slice(0, 200);
+      const dev = req.query.dev === 'desktop' || req.query.dev === 'mobile' ? req.query.dev : 'all';
+      const rows = await sb(URL, KEY, `movement_chunks?path=eq.${encodeURIComponent(path)}&created_at=gte.${since(req.query.h || 168)}&select=session_id,ev&limit=4000`);
+      let allow = null;
+      if (dev !== 'all') {   // restrict to one device class using the session context
+        const ids = [...new Set(rows.map(r => r.session_id))].filter(safeId);
+        allow = new Set();
+        for (let i = 0; i < ids.length; i += 150) {
+          const part = ids.slice(i, i + 150);
+          (await sb(URL, KEY, `session_context?select=session_id&device=eq.${dev}&session_id=in.(${part.join(',')})`)).forEach(c => allow.add(c.session_id));
+        }
+      }
+      const XB = 40, YB = 40, clicks = {}, dwell = {}, reach = new Map(), tops = new Map();
+      let nClicks = 0, vwSum = 0, vwN = 0, maxY = 0; const sess = new Set();
+      for (const r of rows) {
+        if (allow && !allow.has(r.session_id)) continue;
+        sess.add(r.session_id);
+        let deepest = reach.get(r.session_id) || 0;
+        walk(parse(r.ev), (k, o) => {
+          if (!o.vw) return;
+          vwSum += o.vw; vwN++;
+          deepest = Math.max(deepest, o.sy + (o.vh || 0));
+          if (k === 'click') {
+            const xb = Math.min(XB - 1, Math.max(0, Math.floor(o.x / o.vw * XB))), yb = Math.max(0, Math.floor((o.y + o.sy) / YB));
+            const key = xb + ',' + yb; clicks[key] = (clicks[key] || 0) + 1; nClicks++; maxY = Math.max(maxY, (yb + 1) * YB);
+            const el = String(o.el || '').slice(0, 70); if (el) tops.set(el, (tops.get(el) || 0) + 1);
+          } else if (k === 'move') {
+            const w = Math.min(o.dt, 400); if (w <= 0) return;
+            const xb = Math.min(XB - 1, Math.max(0, Math.floor(o.x / o.vw * XB))), yb = Math.max(0, Math.floor((o.y + o.sy) / YB));
+            const key = xb + ',' + yb; dwell[key] = (dwell[key] || 0) + w; maxY = Math.max(maxY, (yb + 1) * YB);
+          }
+        });
+        reach.set(r.session_id, deepest);
+      }
+      const depths = [...reach.values()]; const BUCKET = 200, top = Math.max(...depths, 0);
+      const curve = []; for (let d = 0; d <= Math.min(top, 30000); d += BUCKET) curve.push([d, depths.filter(v => v >= d).length]);
+      return res.status(200).json({ path, dev, sessions: sess.size, clicks: nClicks, xb: XB, yb: YB, avg_vw: vwN ? Math.round(vwSum / vwN) : null, max_y: Math.max(maxY, top),
+        click_bins: clicks, dwell_bins: dwell, reach: curve, top_elements: [...tops.entries()].sort((p, q) => q[1] - p[1]).slice(0, 15) });
+    }
+    return res.status(400).json({ error: 'a' });
+  } catch (e) { return res.status(502).json({ error: String(e.message || e).slice(0, 120) }); }
+}
