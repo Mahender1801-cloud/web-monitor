@@ -119,6 +119,11 @@ function toRow(o) {
     agent_client: agent?.client || null,
     agent_platform: agent?.platform || null,
     raw: { via: o.__src || 'webhook', receivedAt: new Date().toISOString(),
+           // what was bought (product title + sku + qty + price): lets the dashboard show the product
+           // next to the journey. No names, addresses or contact details are kept.
+           ...(Array.isArray(o.line_items) && o.line_items.length ? { lines: o.line_items.slice(0, 20).map(li => ({
+              name: clip(li.title || li.name, 120), variant: clip(li.variant_title, 60), sku: clip(li.sku, 40),
+              qty: Math.min(+li.quantity || 1, 99), price: num(li.price) })) } : {}),
            ...(agent ? { agent: agent.info } : {}) }
   };
 }

@@ -65,7 +65,7 @@ const col = (name) => head.indexOf(name);
 const C = {
   name: col('Name'), fin: col('Financial Status'), paidAt: col('Paid at'),
   currency: col('Currency'), total: col('Total'), created: col('Created at'),
-  qty: col('Lineitem quantity'), notesAttr: col('Note Attributes'), notes: col('Notes'),
+  qty: col('Lineitem quantity'), liName: col('Lineitem name'), liSku: col('Lineitem sku'), liPrice: col('Lineitem price'), notesAttr: col('Note Attributes'), notes: col('Notes'),
   id: col('Id'), source: col('Source'), cancelled: col('Cancelled at'),
 };
 if (C.id < 0 || C.created < 0 || C.total < 0) { console.error('missing required columns (Id / Created at / Total)'); process.exit(1); }
@@ -89,7 +89,7 @@ for (let r = 1; r < rows.length; r++) {
       cancelled_at: C.cancelled > -1 ? ((row[C.cancelled] || '').trim() || null) : null,
       note_attributes: C.notesAttr > -1 ? (row[C.notesAttr] || '') : '',
       notes: C.notes > -1 ? (row[C.notes] || '') : '',
-      items: 0,
+      items: 0, lines: [],
     });
   }
 }
@@ -104,6 +104,13 @@ for (let r = 1; r < rows.length; r++) {
     if (!cur || !orders.has(cur)) continue;
     const q = parseInt((row[C.qty] || '0').replace(/[^0-9\-]/g, ''), 10);
     if (!isNaN(q)) orders.get(cur).items += q;
+    const ln = C.liName > -1 ? (row[C.liName] || '').trim() : '';
+    if (ln && orders.get(cur).lines.length < 20) {
+      const k = ln.lastIndexOf(' - ');
+      orders.get(cur).lines.push({ name: (k > 0 ? ln.slice(0, k) : ln).slice(0, 120), variant: k > 0 ? ln.slice(k + 3).slice(0, 60) : null,
+        sku: C.liSku > -1 ? ((row[C.liSku] || '').trim().slice(0, 40) || null) : null, qty: isNaN(q) ? 1 : q,
+        price: C.liPrice > -1 ? (parseFloat(row[C.liPrice]) || null) : null });
+    }
   }
 }
 // shop_orders.raw is readable with the public anon key, so only campaign + session-link lines
@@ -169,7 +176,7 @@ for (let i = 0; i < list.length; i += CH) {
     const a = agentOf(o);
     const raw = JSON.stringify({ order_number: o.order_number, total: o.total_price, currency: o.currency,
       financial_status: o.financial_status, items: o.items, source: o.source_name,
-      cancelled_at: o.cancelled_at || null, note_attributes: safeNotes(o.note_attributes), via: 'csv_backfill' });
+      cancelled_at: o.cancelled_at || null, note_attributes: safeNotes(o.note_attributes), lines: o.lines, via: 'csv_backfill' });
     return `(${o.id}, ${q(o.order_number)}, ${q(o.created_iso)}, ${q(o.processed_at ? toISO(o.processed_at) : null)}, ` +
       `${o.total_price}, ${q(o.currency)}, ${o.items}, ${q(o.financial_status)}, ${q(o.source_name)}, ` +
       `${q(a.is_agent)}, ${q(a.agent_client)}, ${q(a.agent_platform)}, ${q(raw)}::jsonb, now())`;
