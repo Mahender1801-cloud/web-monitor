@@ -8,7 +8,7 @@ begin
            where n.nspname = 'public' and c.relkind = 'r'
              and pg_total_relation_size(c.oid) > 20*1024*1024 loop
     select i.indexrelid::regclass::text into ix from pg_index i
-      where i.indrelid = r.oid and i.indisvalid and not i.indisclustered
+      where i.indrelid = r.oid and i.indisvalid and i.indpred is null and i.indexprs is null
       order by i.indisprimary desc, i.indisunique desc limit 1;
     if ix is not null then
       raise notice 'cluster % using %', r.relname, ix;
