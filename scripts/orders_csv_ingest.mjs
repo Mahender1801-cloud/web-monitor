@@ -106,6 +106,15 @@ for (let r = 1; r < rows.length; r++) {
     if (!isNaN(q)) orders.get(cur).items += q;
   }
 }
+// shop_orders.raw is readable with the public anon key, so only campaign + session-link lines
+// are kept from Note Attributes. IP address, user agent, cart token, payment txn ids etc. are dropped.
+function safeNotes(t) {
+  if (!t) return null;
+  const keep = /^(utm_[a-z_]+|_rum_sid|_rum_gid|landing_page_url):/i;
+  const out = String(t).split('\n').filter(l => keep.test(l)).join('\n');
+  return out || null;
+}
+
 // --- detect AI-agent orders from Note Attributes / Notes ---------------------
 // _agentClientInfo shows up as a note attribute like:
 //   _agentClientInfo: {"clientId":"...","platformUserId":"...","platform":"..."}
@@ -160,7 +169,7 @@ for (let i = 0; i < list.length; i += CH) {
     const a = agentOf(o);
     const raw = JSON.stringify({ order_number: o.order_number, total: o.total_price, currency: o.currency,
       financial_status: o.financial_status, items: o.items, source: o.source_name,
-      cancelled_at: o.cancelled_at || null, note_attributes: o.note_attributes || null, via: 'csv_backfill' });
+      cancelled_at: o.cancelled_at || null, note_attributes: safeNotes(o.note_attributes), via: 'csv_backfill' });
     return `(${o.id}, ${q(o.order_number)}, ${q(o.created_iso)}, ${q(o.processed_at ? toISO(o.processed_at) : null)}, ` +
       `${o.total_price}, ${q(o.currency)}, ${o.items}, ${q(o.financial_status)}, ${q(o.source_name)}, ` +
       `${q(a.is_agent)}, ${q(a.agent_client)}, ${q(a.agent_platform)}, ${q(raw)}::jsonb, now())`;
