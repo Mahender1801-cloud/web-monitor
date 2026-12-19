@@ -13,6 +13,7 @@
 //
 // Event format is documented at the top of the SESSION CONTEXT + MOVEMENT RECORDER in webvitals.js.
 import crypto from 'node:crypto';
+import { cleanContact, saveContact } from '../lib/contact.mjs';
 
 const sb = (URL, KEY, path) => fetch(`${URL}/rest/v1/${path}`, { signal: AbortSignal.timeout(20000),
   headers: { apikey: KEY, Authorization: 'Bearer ' + KEY } }).then(async r => { if (!r.ok) throw new Error(path.split('?')[0] + ' ' + r.status); return r.json(); });
@@ -141,6 +142,25 @@ export default async function handler(req, res) {
         return { id: x.id, at: x.created_at, upd: x.updated_at, total: x.total_price, items: x.line_items || [], code: x.discount_code, city: x.city, state: x.state,
                  step: x.raw && x.raw.step, email: c.email, phone: c.phone, contacted: c.contacted_at }; });
       return res.status(200).json({ leads, abandoned: ab.length, with_contact: cm.size, already_bought: cm.size - leads.length });
+    }
+    if (a === 'import' && req.method === 'POST') {   // rows parsed from an exported abandoned-cart CSV (Shopify / Shiprocket)
+      const rows = Array.isArray(req.body && req.body.rows) ? req.body.rows.slice(0, 400) : [];
+      const H = { apikey: KEY, Authorization: 'Bearer ' + KEY, 'Content-Type': 'application/json' };
+      let ok = 0, skipped = 0; const oldest = Date.now() - 45 * 864e5;
+      for (const r of rows) {
+        const c = cleanContact(r.email, r.phone), t = Date.parse(r.at);
+        if ((!c.email && !c.phone) || !Number.isFinite(t) || t < oldest || t > Date.now() + 864e5) { skipped++; continue; }
+        const id = Number(BigInt('0x' + crypto.createHash('sha256').update('imp:' + (r.ext || '') + '|' + (c.phone || c.email) + '|' + new Date(t).toISOString().slice(0, 16)).digest('hex').slice(0, 14)));
+        const name = r.items ? String(r.items).slice(0, 200) : null;
+        const total = Number.isFinite(+r.total) && +r.total >= 0 && +r.total < 1e7 ? +r.total : null;
+        const row = { id, created_at: new Date(t).toISOString(), updated_at: new Date().toISOString(), total_price: total, currency: 'INR',
+          items: name ? 1 : null, line_items: name ? [{ name, qty: 1, price: null }] : [],
+          city: r.city ? String(r.city).slice(0, 60) : null, state: r.state ? String(r.state).slice(0, 40) : null, source: 'import', raw: { via: 'import' } };
+        Object.keys(row).forEach(k => { if (row[k] === null) delete row[k]; });
+        const w = await fetch(`${URL}/rest/v1/abandoned_checkouts?on_conflict=id`, { method: 'POST', signal: AbortSignal.timeout(8000), headers: { ...H, Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify([row]) }).catch(() => null);
+        if (w && w.ok && await saveContact(URL, KEY, id, c.email, c.phone)) ok++; else skipped++;
+      }
+      return res.status(200).json({ imported: ok, skipped });
     }
     if (a === 'mark' && req.method === 'POST') {
       const id = String(req.query.id || ''); if (!/^\d{1,19}$/.test(id)) return res.status(400).json({ error: 'id' });

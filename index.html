@@ -2792,13 +2792,52 @@ async function rpLeads(){
         <td class="mono">${l.email?`<a href="mailto:${rpEsc(l.email)}?subject=${encodeURIComponent('You left something in your cart')}">${rpEsc(l.email)}</a>`:'—'}</td>
         <td>${l.phone?`<a class="raw-btn" target="_blank" rel="noopener" href="${rpWA(l.phone,msg)}">WhatsApp</a>`:''}</td>
         <td>${l.contacted?`<span style="color:var(--faint);font-size:12px">contacted ${rpIST(new Date(l.contacted).getTime())}</span> <button class="raw-btn" onclick="rpMark('${l.id}',1)">undo</button>`:`<button class="raw-btn" onclick="rpMark('${l.id}')">mark contacted</button>`}</td></tr>`; }).join('');
-    out.innerHTML=`<div style="font-size:12.5px;margin-bottom:10px;line-height:1.6"><b>${d.leads.length}</b> abandoned checkouts with contact details and no order yet
+    const keepMsg=(document.getElementById('rpImpMsg')||{}).innerHTML||'';
+    out.innerHTML=`<div style="border:1px dashed var(--line,#bbb);border-radius:10px;padding:11px 14px;margin-bottom:12px;font-size:12.5px"><b>Import abandoned carts</b> — export the abandoned-cart list from <b>Shiprocket Checkout</b> or Shopify (<i>Orders → Abandoned checkouts → Export</i>) as CSV and choose it here. Columns are detected automatically.
+      <div style="margin-top:8px"><input type="file" accept=".csv,text/csv" onchange="rpImport(this)"> <span id="rpImpMsg" style="margin-left:8px">${keepMsg}</span></div></div>
+      <div style="font-size:12.5px;margin-bottom:10px;line-height:1.6"><b>${d.leads.length}</b> abandoned checkouts with contact details and no order yet
       · ${d.abandoned} abandoned in the period · ${d.with_contact} left a phone or email${d.already_bought?` · ${d.already_bought} later bought (hidden)`:''}.
       <br><span style="color:var(--faint)">Details are held in a private table, shown only behind your key, and auto-deleted after 45 days. Contact only people who started a checkout, and give an easy way to opt out.</span></div>
       <div class="wv"><table><thead><tr><th>Left at (IST)</th><th>Cart</th><th class="m">Value</th><th>Where</th><th>Phone</th><th>Email</th><th></th><th>Status</th></tr></thead><tbody>${rows||'<tr><td colspan=8 class="empty">No contact details captured yet. They appear as shoppers type a phone or email at checkout (after the updated checkout pixel is installed).</td></tr>'}</tbody></table></div>`;
   }catch(e){ out.innerHTML='<div class="empty">Could not load: '+rpEsc(e.message)+'</div>'; }
 }
 async function rpMark(id,undo){ try{ await fetch(rpApi+'/api/replay?a=mark&id='+id+(undo?'&undo=1':'')+'&k='+encodeURIComponent(RP.key||''),{method:'POST'}); }catch{} rpLeads(); }
+
+/* ---------- CSV import (abandoned carts exported from Shopify or Shiprocket) ---------- */
+function rpCsv(txt){
+  const rows=[]; let r=[],f='',q=false;
+  for(let i=0;i<txt.length;i++){ const c=txt[i];
+    if(q){ if(c==='"'){ if(txt[i+1]==='"'){f+='"';i++;} else q=false; } else f+=c; }
+    else if(c==='"') q=true; else if(c===','){ r.push(f); f=''; }
+    else if(c==='\n'||c==='\r'){ if(c==='\r'&&txt[i+1]==='\n') i++; r.push(f); f=''; if(r.some(x=>x.trim())) rows.push(r); r=[]; }
+    else f+=c; }
+  if(f||r.length){ r.push(f); if(r.some(x=>x.trim())) rows.push(r); }
+  return rows;
+}
+function rpDate(v){ v=String(v||'').trim(); let t=Date.parse(v); if(Number.isFinite(t)) return t;
+  const m=v.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})(?:[ T,]+(\d{1,2}):(\d{2})(?::\d{2})?\s*([AP]M)?)?/i); if(!m) return NaN;
+  let [_,d,mo,y,h,mi,ap]=m; y=+y<100?2000+ +y:+y; h=+h||0; if(ap){ h=h%12+(/p/i.test(ap)?12:0); }
+  return new Date(y,+mo-1,+d,h,+mi||0).getTime(); }
+async function rpImport(inp){
+  const f=inp.files&&inp.files[0]; if(!f) return; const out=document.getElementById('rpImpMsg'); out.textContent='Reading '+f.name+'…';
+  try{
+    const grid=rpCsv((await f.text()).replace(/^\uFEFF/,'')); if(grid.length<2){ out.textContent='That file has no rows.'; return; }
+    const head=grid[0].map(h=>h.trim().toLowerCase());
+    const find=(...res)=>{ for(const re of res){ const i=head.findIndex(h=>re.test(h)); if(i>=0) return i; } return -1; };
+    const C={ email:find(/e-?mail/), phone:find(/phone|mobile|whatsapp|contact (no|num)/), at:find(/^created|created at|abandon|date|time/), total:find(/^total|total price|cart (value|total)|amount|value|subtotal/),
+      city:find(/ship.*city|^city|city/), state:find(/ship.*(state|province)|^state|province|state/), items:find(/product|lineitem|line item|item|title/), ext:find(/checkout id|cart id|token|^id$|order id/), status:find(/status|recover|complete/) };
+    if(C.email<0&&C.phone<0){ out.innerHTML='<span style="color:#c0392b">No email or phone column found. Columns seen: '+rpEsc(grid[0].join(', ').slice(0,300))+'</span>'; return; }
+    if(C.at<0){ out.innerHTML='<span style="color:#c0392b">No date column found. Columns seen: '+rpEsc(grid[0].join(', ').slice(0,300))+'</span>'; return; }
+    const g=(r,i)=>i>=0?(r[i]||'').trim():'';
+    const rows=grid.slice(1).filter(r=>!(C.status>=0&&/recover|complete|paid|order placed|converted/i.test(g(r,C.status)))).map(r=>({
+      email:g(r,C.email), phone:g(r,C.phone).replace(/^'/,''), at:rpDate(g(r,C.at)), total:parseFloat(g(r,C.total).replace(/[^0-9.]/g,'')), city:g(r,C.city), state:g(r,C.state), items:g(r,C.items), ext:g(r,C.ext) }))
+      .filter(r=>Number.isFinite(r.at)).map(r=>({...r,at:new Date(r.at).toISOString()}));
+    let ok=0,sk=0; for(let i=0;i<rows.length;i+=200){ out.textContent='Importing '+Math.min(i+200,rows.length)+' / '+rows.length+'…';
+      const r=await fetch(rpApi+'/api/replay?a=import&k='+encodeURIComponent(RP.key||''),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rows:rows.slice(i,i+200)})});
+      if(!r.ok) throw new Error('Server '+r.status); const j=await r.json(); ok+=j.imported; sk+=j.skipped; }
+    out.innerHTML='<b style="color:#1a7f37">Imported '+ok+'</b> · skipped '+sk+' (no contact, older than 45 days, or already bought).'; inp.value=''; rpLeads(true);
+  }catch(e){ out.innerHTML='<span style="color:#c0392b">'+rpEsc(e.message)+'</span>'; }
+}
 
 /* ---------- heatmap ---------- */
 async function rpHeat(){
