@@ -53,6 +53,24 @@ function run(script, args = []) {
   return r.status === 0;
 }
 
+// --- adaptive windows: keep the free-tier database well under 500 MB -----------------------
+// Reads the real size (db_size_mb RPC, service key). The closer to the limit, the shorter the
+// raw window kept in Supabase. Docker keeps everything either way, and the gate below still
+// proves the archive holds the range before anything is deleted.
+if (SERVICE) {
+  try {
+    const r = await fetch(`${URL_}/rest/v1/rpc/db_size_mb`, { method: 'POST', signal: AbortSignal.timeout(30000),
+      headers: { apikey: SERVICE, Authorization: 'Bearer ' + SERVICE, 'Content-Type': 'application/json' }, body: '{}' });
+    const mb = r.ok ? Number(await r.text()) : NaN;
+    if (Number.isFinite(mb)) {
+      const tier = mb >= 360 ? { rum: 2, health: 1 } : mb >= 300 ? { rum: 4, health: 2 } : { rum: 7, health: 3 };
+      process.env.RUM_KEEP_DAYS = String(Math.min(Number(process.env.RUM_KEEP_DAYS || 99), tier.rum));
+      process.env.HEALTH_KEEP_DAYS = String(Math.min(Number(process.env.HEALTH_KEEP_DAYS || 99), tier.health));
+      console.log(`database is ${mb} MB -> keeping ${process.env.RUM_KEEP_DAYS}d RUM/funnel, ${process.env.HEALTH_KEEP_DAYS}d health`);
+    } else console.log('db_size_mb unavailable - using the configured windows');
+  } catch (e) { console.log('db size check failed - using the configured windows'); }
+}
+
 // --- step 1: pull everything new into the archive -------------------------
 log('1/3 syncing Supabase -> Docker archive…');
 if (!run('db_sync.mjs')) { console.error('sync failed — not pruning.'); process.exit(1); }
