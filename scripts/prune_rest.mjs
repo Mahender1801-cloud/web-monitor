@@ -37,6 +37,8 @@ const PLAN = [
   { table: 'rum_events_all', keepDays: Number(process.env.RUM_KEEP_DAYS    || 14) },
   { table: 'health_events',  keepDays: Number(process.env.HEALTH_KEEP_DAYS || 14) },
   { table: 'funnel_events',  keepDays: Number(process.env.RUM_KEEP_DAYS    || 14) },
+  { table: 'movement_chunks', keepDays: Number(process.env.MOVE_KEEP_DAYS || 1) },
+  { table: 'session_context', keepDays: Number(process.env.CTX_KEEP_DAYS  || 3) },
 ];
 
 const log = (...a) => console.log(new Date().toISOString().slice(0, 19), ...a);
@@ -48,7 +50,8 @@ if (!DRY && !SERVICE) {
 }
 
 const anonKey = wv.match(/SUPABASE_ANON_KEY\s*=\s*'([^']+)'/)[1];
-const readH = { apikey: anonKey, Authorization: 'Bearer ' + anonKey };
+const readK = SERVICE || anonKey;   // movement tables are private: reading them needs the service key
+const readH = { apikey: readK, Authorization: 'Bearer ' + readK };
 const delH  = { apikey: SERVICE, Authorization: 'Bearer ' + SERVICE, Prefer: 'count=exact' };
 
 async function req(url, opts, tries = 4) {

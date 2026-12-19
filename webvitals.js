@@ -405,3 +405,134 @@ import('https://unpkg.com/web-vitals@4.2.4/dist/web-vitals.attribution.js?module
     onLCP(record); onCLS(record); onINP(record); onFCP(record); onTTFB(record);
   })
   .catch(() => {});   // vitals unavailable this visit; funnel/health/journey still recorded
+
+
+// ============================================================================
+// SESSION CONTEXT + MOVEMENT RECORDER
+//
+// 1) Once per session: device, browser, network and (server-side, city level) location go to
+//    /api/track -> session_context. The visitor's IP is used only for the city lookup and is never stored.
+// 2) For a SAMPLED share of sessions (the server picks the rate from track_config and lowers it
+//    automatically as the free database fills): pointer / touch movement at millisecond resolution
+//    (coalesced hardware events), scroll, taps and clicks, hovered controls, pinch-zoom, orientation,
+//    network changes, tab visibility. Stored in compact chunks -> movement_chunks.
+//
+// What is NEVER recorded: keystrokes, typed values, input contents, form field names, element text,
+// the checkout (it runs inside Shiprocket's own window). Skipped when the browser sends Do-Not-Track /
+// Global Privacy Control and in the Shopify theme editor. Everything is wrapped in try/catch so a bug
+// here can never affect the store, and it starts only after the page has gone idle.
+//
+// Event format, one JSON array per chunk, every event = [type, dt_ms, ...args], dt relative to the
+// previous event (first one relative to the chunk's t0_ms):
+//   0 move   [0,dt,dx,dy]            pointer position, delta vs previous move (first = absolute), CSS px
+//   1 scroll [1,dt,dy,dx]            delta vs previous scroll (first = absolute scrollY, scrollX)
+//   2 click  [2,dt,x,y,"tag#id.cls"] absolute
+//   3 button [3,dt,0|1|2,x,y,ptype]  0 down, 1 up, 2 cancel; ptype 0 mouse, 1 touch, 2 pen
+//   4 size   [4,dt,w,h]              viewport (also emitted at the start of every chunk)
+//   5 hover  [5,dt,"tag#id.cls"]     mouse hovering an interactive element
+//   6 state  [6,dt,0|1|2,"desc"]     0 tab hidden, 1 visible, 2 focus entered a form control (no value)
+//   7 net    [7,dt,type,downlink,rtt]
+//   9 zoom   [9,dt,scale*100,left,top]  visual viewport (pinch zoom)
+// ============================================================================
+(function trackContextAndMovement() {
+  try {
+    const TRACK_URL = 'https://web-monitor-weld.vercel.app/api/track';
+    if (window.Shopify && window.Shopify.designMode) return;
+    const ss = { get: k => { try { return sessionStorage.getItem(k); } catch { return null; } },
+                 set: (k, v) => { try { sessionStorage.setItem(k, v); } catch {} } };
+    const NOMV = navigator.doNotTrack === '1' || window.doNotTrack === '1' || navigator.globalPrivacyControl === true;
+    const MAX_EVENTS = 15000, MAX_REC_MS = 300000, CHUNK_EVENTS = 400, CHUNK_MS = 4000;
+
+    const send = obj => {
+      const body = JSON.stringify(obj);
+      try { if (navigator.sendBeacon && navigator.sendBeacon(TRACK_URL, new Blob([body], { type: 'text/plain' }))) return; } catch {}
+      try { fetch(TRACK_URL, { method: 'POST', keepalive: true, headers: { 'Content-Type': 'text/plain' }, body }).catch(() => {}); } catch {}
+    };
+    const mq = q => { try { return matchMedia(q).matches; } catch { return null; } };
+    const netInfo = () => { const c = navigator.connection || {}; return { net_type: c.effectiveType || null, downlink: c.downlink ?? null, rtt: c.rtt ?? null, save_data: c.saveData ?? null, conn_type: c.type || null }; };
+
+    function sendContext() {
+      const body = Object.assign({
+        k: 'ctx', sid: sessionId, u: Math.random(), nomv: NOMV,
+        platform: (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || null, ua,
+        browser, os, device: /Mobi/i.test(ua) ? 'mobile' : 'desktop',
+        screen_w: screen.width, screen_h: screen.height, viewport_w: innerWidth, viewport_h: innerHeight, dpr: devicePixelRatio || 1,
+        touch_points: navigator.maxTouchPoints || 0, orientation: (screen.orientation && screen.orientation.type) || null,
+        color_scheme: mq('(prefers-color-scheme: dark)') ? 'dark' : 'light', reduced_motion: mq('(prefers-reduced-motion: reduce)'),
+        device_memory: navigator.deviceMemory ?? null, cpu_cores: navigator.hardwareConcurrency ?? null,
+        languages: (navigator.languages || [navigator.language]).join(','), tz_offset_min: -new Date().getTimezoneOffset(),
+        first_path: location.pathname, referrer: document.referrer || null
+      }, netInfo());
+      fetch(TRACK_URL, { method: 'POST', keepalive: true, headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(body) })
+        .then(r => r.ok ? r.json() : Promise.reject())
+        .then(j => { ss.set('_ctx_sent', '1'); ss.set('_mv', j && j.sampled ? '1' : '0'); if (j && j.sampled) startRecording(); })
+        .catch(() => {});
+    }
+
+    function startRecording() {
+      if (NOMV || window.__mvOn) return; window.__mvOn = true;
+      let evTotal = +ss.get('_mv_n') || 0, recMs = +ss.get('_mv_ms') || 0, seq = +ss.get('_mv_seq') || 0;
+      if (evTotal >= MAX_EVENTS || recMs >= MAX_REC_MS) return;
+      const started = performance.now(), recMs0 = recMs;
+      const epoch = t => Math.round(performance.timeOrigin + t);
+      let stopped = false, buf = [], lastR = 0, chunkT0 = 0, chunkStartT = 0, mx = 0, my = 0, sy = 0, sx = 0, lastHover = '', lastHoverT = 0, lastZoomT = 0;
+      const desc = el => {
+        if (!el || !el.tagName) return '';
+        let s = el.tagName.toLowerCase();
+        if (s === 'input') s += '[' + String(el.type || 'text').slice(0, 12) + ']';
+        else { if (el.id) s += '#' + String(el.id).slice(0, 30); const c = ((el.getAttribute && el.getAttribute('class')) || '').trim().split(/\s+/).filter(Boolean).slice(0, 2); if (c.length) s += '.' + c.join('.'); }
+        return s.slice(0, 70);
+      };
+      const stamp = t => {                         // integer ms, drift-free
+        const tr = Math.round(t);
+        if (!buf.length) { chunkT0 = epoch(tr); chunkStartT = tr; lastR = tr; mx = 0; my = 0; sy = 0; sx = 0; buf.push([4, 0, innerWidth, innerHeight]); buf.push([1, 0, Math.round(scrollY), Math.round(scrollX)]); sy = Math.round(scrollY); sx = Math.round(scrollX); }
+        const dt = tr - lastR; lastR = tr; return dt < 0 ? 0 : dt;
+      };
+      const push = (t, type, ...a) => { if (stopped || evTotal >= MAX_EVENTS) return; buf.push([type, stamp(t), ...a]); evTotal++; if (buf.length >= CHUNK_EVENTS) flushChunk(); };
+      function flushChunk() {
+        if (buf.length <= 2) { buf = []; return; }            // only the self-describing header, nothing happened
+        const n = buf.length, dur = lastR - chunkStartT;
+        recMs = recMs0 + Math.round(performance.now() - started);
+        send({ k: 'mv', sid: sessionId, seq: seq++, path: location.pathname, t0: chunkT0, dur, n, ev: JSON.stringify(buf) });
+        ss.set('_mv_seq', String(seq)); ss.set('_mv_n', String(evTotal)); ss.set('_mv_ms', String(recMs));
+        buf = [];
+        if (evTotal >= MAX_EVENTS || recMs >= MAX_REC_MS) stop();
+      }
+      const opts = { passive: true, capture: true };
+      const onMove = e => {
+        if (!e.isPrimary) return;
+        const list = (e.getCoalescedEvents && e.getCoalescedEvents()) || [];
+        const evs = list.length ? list : [e];
+        for (const c of evs) { const x = Math.round(c.clientX), y = Math.round(c.clientY); push(c.timeStamp, 0, x - mx, y - my); mx = x; my = y; }
+      };
+      const ptype = e => e.pointerType === 'touch' ? 1 : e.pointerType === 'pen' ? 2 : 0;
+      const onBtn = k => e => { if (e.isPrimary) push(e.timeStamp, 3, k, Math.round(e.clientX), Math.round(e.clientY), ptype(e)); };
+      const onScroll = e => { const y = Math.round(scrollY), x = Math.round(scrollX); if (y === sy && x === sx) return; push(e.timeStamp, 1, y - sy, x - sx); sy = y; sx = x; };
+      const onClick = e => push(e.timeStamp, 2, Math.round(e.clientX), Math.round(e.clientY), desc(e.target));
+      const onOver = e => {
+        const el = e.target && e.target.closest && e.target.closest('a,button,[role=button],input,select,summary,label,img'); if (!el) return;
+        const d = desc(el); if (d === lastHover || e.timeStamp - lastHoverT < 80) return; lastHover = d; lastHoverT = e.timeStamp; push(e.timeStamp, 5, d);
+      };
+      const onFocus = e => { const t = e.target; if (t && /^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName)) push(e.timeStamp, 6, 2, desc(t)); };
+      const onVis = e => { push(e.timeStamp, 6, document.visibilityState === 'hidden' ? 0 : 1); if (document.visibilityState === 'hidden') flushChunk(); };
+      const onSize = e => push(e.timeStamp, 4, innerWidth, innerHeight);
+      const onVV = e => { const t = e.timeStamp; if (t - lastZoomT < 50) return; lastZoomT = t; const v = window.visualViewport; push(t, 9, Math.round(v.scale * 100), Math.round(v.offsetLeft), Math.round(v.offsetTop)); };
+      const onNet = () => { const c = netInfo(); push(performance.now(), 7, c.net_type, c.downlink, c.rtt); };
+
+      addEventListener('pointermove', onMove, opts);
+      addEventListener('pointerdown', onBtn(0), opts); addEventListener('pointerup', onBtn(1), opts); addEventListener('pointercancel', onBtn(2), opts);
+      addEventListener('scroll', onScroll, opts); addEventListener('click', onClick, opts);
+      addEventListener('mouseover', onOver, opts); addEventListener('focusin', onFocus, opts);
+      addEventListener('visibilitychange', onVis); addEventListener('pagehide', flushChunk); addEventListener('resize', onSize, { passive: true });
+      if (window.visualViewport) { visualViewport.addEventListener('resize', onVV); visualViewport.addEventListener('scroll', onVV); }
+      if (navigator.connection && navigator.connection.addEventListener) navigator.connection.addEventListener('change', onNet);
+      const timer = setInterval(() => { if (buf.length > 2 && performance.now() - chunkStartT >= CHUNK_MS) flushChunk(); }, 1000);
+      function stop() { stopped = true; clearInterval(timer); }
+    }
+
+    const go = () => {
+      if (ss.get('_ctx_sent')) { if (ss.get('_mv') === '1') startRecording(); } else sendContext();
+    };
+    (window.requestIdleCallback || (f => setTimeout(f, 2000)))(go, { timeout: 4000 });
+  } catch {}
+})();

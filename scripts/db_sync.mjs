@@ -29,7 +29,9 @@ import { execFileSync, spawnSync } from 'child_process';
 
 const wv  = fs.readFileSync(new URL('../webvitals.js', import.meta.url), 'utf8');
 const URL_ = wv.match(/SUPABASE_URL\s*=\s*'([^']+)'/)[1];
-const KEY  = wv.match(/SUPABASE_ANON_KEY\s*=\s*'([^']+)'/)[1];
+// The movement/context tables are private (RLS, no anon policy), so use the service key when the
+// scheduled task provides it; without it those two tables simply come back empty.
+const KEY  = process.env.SUPABASE_SERVICE_KEY || wv.match(/SUPABASE_ANON_KEY\s*=\s*'([^']+)'/)[1];
 const H    = { apikey: KEY, Authorization: 'Bearer ' + KEY };
 
 const CONTAINER = process.env.CONTAINER || 'wm-archive-db';
@@ -43,6 +45,8 @@ const TABLES = [
   { name: 'rum_events_all', mode: 'growing', key: 'id' },
   { name: 'funnel_events',  mode: 'growing', key: 'id' },
   { name: 'health_events',  mode: 'growing', key: 'id' },
+  { name: 'session_context', mode: 'growing', key: 'id' },   // private: device/network/city per session
+  { name: 'movement_chunks', mode: 'growing', key: 'id' },   // private: sampled pointer/scroll stream
   { name: 'task_checks',    mode: 'growing', key: 'id' },
   { name: 'script_audit',   mode: 'growing', key: 'id' },
   // Replace, not growing. shop_orders.id is the Shopify order id, not a

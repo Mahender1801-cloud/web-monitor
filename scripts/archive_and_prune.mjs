@@ -67,6 +67,16 @@ if (SERVICE) {
       process.env.RUM_KEEP_DAYS = String(Math.min(Number(process.env.RUM_KEEP_DAYS || 99), tier.rum));
       process.env.HEALTH_KEEP_DAYS = String(Math.min(Number(process.env.HEALTH_KEEP_DAYS || 99), tier.health));
       console.log(`database is ${mb} MB -> keeping ${process.env.RUM_KEEP_DAYS}d RUM/funnel, ${process.env.HEALTH_KEEP_DAYS}d health`);
+      // Movement recording is the heaviest new data: shorten its Supabase window and lower the share of
+      // sessions that get recorded (read by /api/track) as the free-tier database fills. 0 = off.
+      const mv = mb >= 360 ? { keep: 0.25, rate: 0 } : mb >= 320 ? { keep: 0.5, rate: 0.05 } : mb >= 290 ? { keep: 0.5, rate: 0.12 } : { keep: 1, rate: 0.25 };
+      process.env.MOVE_KEEP_DAYS = String(mv.keep);
+      try {
+        const pr = await fetch(`${URL_}/rest/v1/track_config?key=eq.movement`, { method: 'PATCH', signal: AbortSignal.timeout(20000),
+          headers: { apikey: SERVICE, Authorization: 'Bearer ' + SERVICE, 'Content-Type': 'application/json', Prefer: 'return=minimal' },
+          body: JSON.stringify({ value: { rate: mv.rate }, updated_at: new Date().toISOString() }) });
+        console.log(`movement: keep ${mv.keep}d, sampling rate ${mv.rate}${pr.ok ? '' : ' (could not update track_config: HTTP ' + pr.status + ')'}`);
+      } catch { console.log('movement: could not update track_config'); }
     } else console.log('db_size_mb unavailable - using the configured windows');
   } catch (e) { console.log('db size check failed - using the configured windows'); }
 }

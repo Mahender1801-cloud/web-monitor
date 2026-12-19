@@ -23,7 +23,7 @@ import { execFileSync } from 'child_process';
 
 const wv  = fs.readFileSync(new URL('../webvitals.js', import.meta.url), 'utf8');
 const URL_ = wv.match(/SUPABASE_URL\s*=\s*'([^']+)'/)[1];
-const KEY  = wv.match(/SUPABASE_ANON_KEY\s*=\s*'([^']+)'/)[1];
+const KEY  = process.env.SUPABASE_SERVICE_KEY || wv.match(/SUPABASE_ANON_KEY\s*=\s*'([^']+)'/)[1];   // service key: movement tables are private
 const H    = { apikey: KEY, Authorization: 'Bearer ' + KEY };
 const CONTAINER = process.env.CONTAINER || 'wm-archive-db';
 
@@ -38,6 +38,8 @@ const PLAN = [
   { table: 'health_events',  keepDays: HEALTH },
   { table: 'rum_events_all', keepDays: RUM },
   { table: 'funnel_events',  keepDays: RUM },
+  { table: 'movement_chunks', keepDays: Number(process.env.MOVE_KEEP_DAYS || 1) },
+  { table: 'session_context', keepDays: Number(process.env.CTX_KEEP_DAYS || 3) },
 ];
 
 // A dropped connection here must not read as "nothing to worry about", so every
