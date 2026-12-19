@@ -9,7 +9,7 @@ Diagnosis (live page, falcon-transparent-grey...):
 Not tested inside your theme editor. Apply on a duplicate theme, check on a phone, then publish.
 
 ## 1. Swatches: instant feedback + warm the next page
-Add to the end of `assets/ht-pdp-top.js` (or a new asset loaded on product pages):
+Add to the very end of `assets/ht-pdp-top.js`, on a new line AFTER the final `})();` (the file is not minified; this block is its own separate function):
 
 ```js
 (function () {
@@ -25,7 +25,11 @@ Add to the end of `assets/ht-pdp-top.js` (or a new asset loaded on product pages
     (window.requestIdleCallback || setTimeout)(function () { links.forEach(warm); }, { timeout: 3000 });
   }
   links.forEach(function (a) {
-    a.addEventListener('pointerdown', function () { warm(a); a.classList.add('is-loading'); a.setAttribute('aria-busy', 'true'); }, { passive: true });
+    a.addEventListener('pointerdown', function () { warm(a); }, { passive: true });
+    a.addEventListener('click', function (e) {
+      if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey) return;   // new-tab clicks keep the page: no ring
+      a.classList.add('is-loading'); a.setAttribute('aria-busy', 'true');
+    });
   });
   window.addEventListener('pageshow', function () {
     links.forEach(function (a) { a.classList.remove('is-loading'); a.removeAttribute('aria-busy'); });
