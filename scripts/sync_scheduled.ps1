@@ -50,4 +50,19 @@ Log "running $script"
 $out = node $script 2>&1 | Where-Object { $_ -notmatch '^NOTICE' } | Out-String
 if ($script -like '*prune*' -and $LASTEXITCODE -eq 0) { Set-Content $stamp (Get-Date -Format o) }
 $out.Trim().Split("`n") | Select-Object -Last 22 | ForEach-Object { Log $_.TrimEnd() }
+# Daily shopper-behaviour report (insights/model.py): once per IST day after 06:00, for yesterday.
+# Trains on the Docker archive, writes insights/out/report_<day>.{json,md} and publishes to Supabase.
+try {
+  $ist = [System.TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([DateTime]::UtcNow, 'India Standard Time')
+  $day = $ist.AddDays(-1).ToString('yyyy-MM-dd')
+  $rep = Join-Path $repo "insights\out\report_$day.json"
+  if ($ist.Hour -ge 6 -and -not (Test-Path $rep)) {
+    $py = (Get-Command python -ErrorAction SilentlyContinue).Source
+    if ($py) {
+      Log "running insights/model.py $day"
+      $o = & $py -W ignore (Join-Path $repo 'insights\model.py') $day 2>&1 | Out-String
+      $o.Trim().Split("`n") | Select-Object -Last 6 | ForEach-Object { Log $_.TrimEnd() }
+    } else { Log 'insights skipped: python not found' }
+  }
+} catch { Log "insights error: $($_.Exception.Message)" }
 Log '--- run end'

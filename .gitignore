@@ -12,3 +12,7 @@ docker/backups/
 
 # scratch test scripts (either session)
 _*.mjs
+
+# shopper-behaviour model: session extract is large and regenerated
+insights/sessions.csv
+insights/extract.err

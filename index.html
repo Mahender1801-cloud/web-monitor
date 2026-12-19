@@ -683,6 +683,8 @@ select:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px var(--acc
           <thead><tr><th>When</th><th>Order</th><th class="m">Value</th><th class="m">Items</th><th class="m">Status</th><th>Journey (pages seen)</th></tr></thead>
           <tbody id="buyBody"></tbody>
         </table></div>
+        <div class="section-h"><h2>What is stopping shoppers (model report)</h2><span id="inNote">learned from our own session history · refreshed daily · no personal data</span></div>
+        <div class="wv" id="inBody" style="padding:12px 14px;font-size:13px;line-height:1.55"></div>
         <div class="section-h"><h2>Abandoned checkouts</h2><span id="abNote">started checkout, never paid · last 14 days · no personal data stored</span></div>
         <div class="grid g4" id="abTiles" style="margin-bottom:8px"></div>
         <div class="wv"><table>
@@ -1353,6 +1355,24 @@ function renderClickedNoOrder(){
   b.innerHTML=top.length?top.map(([k,v])=>`<tr><td>${esc(k.replace(/-/g,' ')).slice(0,80)}</td><td class="m">${v.n}</td><td>${new Date(v.last).toLocaleString()}</td></tr>`).join('')
     :'<tr><td colspan="3" style="color:var(--faint)">none yet</td></tr>';
 }
+function renderInsight(){
+  const el=document.getElementById('inBody'); if(!el) return;
+  const R=DATA.insight; if(!R){ el.innerHTML='<span style="color:var(--faint)">No report yet \u2014 the model runs daily on the archive PC.</span>'; return; }
+  const r=R.report, esc=x=>String(x==null?'':x).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+  const names={f_slow_lcp:'Slow first screen (over 2.5 s)',f_slow_inp:'Taps feel laggy',f_layout_shift:'Page jumps while loading',f_slow_ttfb:'Slow server response',f_js_error:'JavaScript errors',f_snapmint_fail:'Snapmint (EMI) script failed',f_wigzo_fail:'Wigzo script failed',f_notify_fail:'NotifyVisitors script failed',f_rage_click:'Rage clicks',f_dead_click:'Dead clicks (tap did nothing)',f_dead_swatch:'Colour swatch taps do nothing',f_rapid_back:'Left within seconds',f_slow_network:'Slow connection (2G/3G)'};
+  const todo={f_slow_lcp:'Preload and resize the main product image; avoid the slider on mobile.',f_slow_inp:'Defer chat/review/popup scripts; cut long JavaScript tasks.',f_layout_shift:'Reserve space for images, banners and the sticky bar.',f_slow_ttfb:'Check theme/app server time and caching; remove blocking apps.',f_js_error:'Fix the top errors in the Health tab.',f_snapmint_fail:'Fix the Snapmint embed / allow-list so EMI shows on mobile.',f_wigzo_fail:'Fix or remove the Wigzo script.',f_notify_fail:'Fix or remove NotifyVisitors.',f_rage_click:'Find the element in Health; usually a slow image arrow or button.',f_dead_click:'Make swatches, size guide, sticky bar and menus respond.',f_dead_swatch:'Make colour swatches change image, price and stock instantly.',f_rapid_back:'Match ad creative to the landing product; speed up first paint.',f_slow_network:'Serve lighter images on slow connections.'};
+  const seen=new Set(), top=(r.issues||[]).filter(i=>i.target==='atc'&&i.est_lost_per_day>0&&!seen.has(i.flag)&&seen.add(i.flag)).slice(0,6);
+  const q=r.model_quality||{}, ds=r.day_summary||{};
+  let h=`<div style="color:var(--faint);margin-bottom:8px">Report for <b>${esc(R.day)}</b> \u00B7 ${Number(r.training_sessions||0).toLocaleString()} sessions learned from \u00B7 `
+   +`checked on unseen data: ${q.atc?esc(q.atc.auc_without_engagement):'\u2014'} (0.5 = guess, 1 = perfect)</div>`
+   +`<div style="margin-bottom:8px">${Number(ds.sessions||0).toLocaleString()} sessions, ${ds.add_to_cart_sessions||0} added to cart, ${ds.checkout_sessions||0} reached checkout.</div>`;
+  h+=top.length?'<ol style="margin:0 0 8px 18px;padding:0">'+top.map(i=>`<li style="margin-bottom:6px"><b>${esc(names[i.flag]||i.flag)}</b> \u2014 ${Number(i.sessions_affected).toLocaleString()} sessions (${Math.round(i.share_of_sessions*100)}%), about <b>${Math.round(i.est_lost_per_day)} add-to-carts lost a day</b>.<br><span style="color:var(--faint)">Do: ${esc(todo[i.flag]||'')}</span></li>`).join('')+'</ol>'
+    :'<div style="margin-bottom:8px">No issue shows a measurable effect today.</div>';
+  const under=(r.segments_under||[]).slice(0,4);
+  if(under.length) h+='<div style="margin-bottom:6px"><b>Doing worse than expected:</b> '+under.map(x=>`${esc(x.kind)} <b>${esc(String(x.name).slice(0,34))}</b> (${(x.add_to_cart_rate*100).toFixed(1)}% vs ${(x.expected_rate*100).toFixed(1)}%)`).join('; ')+'</div>';
+  h+='<div style="color:var(--faint);font-size:11.5px">These are patterns after controlling for device, browser, source and page \u2014 not proof of cause. Fix one, then watch the same line tomorrow.</div>';
+  el.innerHTML=h;
+}
 function renderAbandoned(){
   // The checkout pixel never sees the final "completed" step (Shiprocket handles payment), so a
   // checkout whose browsing session later produced an order is not abandoned - drop those.
@@ -1371,6 +1391,7 @@ function renderAbandoned(){
     :'<tr><td colspan="6" style="color:var(--faint)">none yet \u2014 fills as Shopify sends checkout events</td></tr>';
 }
 function renderPurchases(){
+  try{ renderInsight(); }catch(e){}
   try{ renderAbandoned(); }catch(e){}
   try{ renderClickedNoOrder(); }catch(e){}
   const cur=windowRange();
@@ -2605,6 +2626,8 @@ async function ensureData(view){
     jobs.push(sb.rpc('link_recent_orders').then(()=>{}).catch(()=>{}));
     jobs.push(sb.from('purchases').select('*').order('created_at',{ascending:false}).limit(200)
       .then(r=>{DATA.purchases=r.data||[]; loaded.buys=1;}));
+    jobs.push(sb.from('insight_reports').select('day,report').order('day',{ascending:false}).limit(1)
+      .then(r=>{DATA.insight=(r.data||[])[0]||null;}).catch(()=>{DATA.insight=null;}));
     jobs.push(sb.from('abandoned_checkouts').select('id,created_at,completed_at,total_price,items,line_items,city,state,rum_session')
       .is('completed_at',null).gte('created_at',new Date(Date.now()-14*864e5).toISOString())
       .order('created_at',{ascending:false}).limit(300)
