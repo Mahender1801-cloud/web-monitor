@@ -2785,11 +2785,11 @@ async function rpLeads(){
     const d=await rpGet('a=leads&h='+Math.max(RP.hrs,168)); RP.leadsD=d;
     const rows=d.leads.map(l=>{ const items=l.items||[]; const first=items[0]?items[0].name:'your glasses';
       const nm=items.length?items.map(i=>rpEsc((i.name||'').split('|')[0].trim())+(i.qty>1?' ×'+i.qty:'')).join(', '):'—';
-      const msg=`Hi! You left ${first.split('|')[0].trim()} in your cart at Hashtag Eyewear. It's still waiting for you - complete your order here: https://hashtageyewears.com/cart`;
+      const msg=`Hi! You left ${first.split('|')[0].trim()} in your cart at Hashtag Eyewear. It's still waiting for you - complete your order here: ${l.link||'https://hashtageyewears.com/cart'}`;
       return `<tr style="${l.contacted?'opacity:.55':''}"><td class="mono">${rpIST(new Date(l.at).getTime())}</td>
         <td style="max-width:300px">${nm}</td><td class="cell mono">₹${Math.round(l.total||0)}</td><td>${rpEsc([l.city,l.state].filter(Boolean).join(', '))}</td>
         <td class="mono">${l.phone?`<a href="tel:${rpEsc(l.phone)}">${rpEsc(l.phone)}</a>`:'—'}</td>
-        <td class="mono">${l.email?`<a href="mailto:${rpEsc(l.email)}?subject=${encodeURIComponent('You left something in your cart')}">${rpEsc(l.email)}</a>`:'—'}</td>
+        <td class="mono">${l.email?`<a href="mailto:${rpEsc(l.email)}?subject=${encodeURIComponent('You left something in your cart')}&body=${encodeURIComponent('Hi! You left '+first.split('|')[0].trim()+' in your cart at Hashtag Eyewear. Complete your order here: '+(l.link||'https://hashtageyewears.com/cart'))}">${rpEsc(l.email)}</a>`:'—'}</td>
         <td>${l.phone?`<a class="raw-btn" target="_blank" rel="noopener" href="${rpWA(l.phone,msg)}">WhatsApp</a>`:''}</td>
         <td>${l.contacted?`<span style="color:var(--faint);font-size:12px">contacted ${rpIST(new Date(l.contacted).getTime())}</span> <button class="raw-btn" onclick="rpMark('${l.id}',1)">undo</button>`:`<button class="raw-btn" onclick="rpMark('${l.id}')">mark contacted</button>`}</td></tr>`; }).join('');
     const keepMsg=(document.getElementById('rpImpMsg')||{}).innerHTML||'';

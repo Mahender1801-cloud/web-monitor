@@ -50,6 +50,11 @@ Log "running $script"
 $out = node $script 2>&1 | Where-Object { $_ -notmatch '^NOTICE' } | Out-String
 if ($script -like '*prune*' -and $LASTEXITCODE -eq 0) { Set-Content $stamp (Get-Date -Format o) }
 $out.Trim().Split("`n") | Select-Object -Last 22 | ForEach-Object { Log $_.TrimEnd() }
+# Abandoned-cart contacts from Shiprocket Checkout -> private leads table (Recover carts tab). Every run; cheap.
+try {
+  $lead = node (Join-Path $repo 'scripts\sync_shiprocket_leads.mjs') 2>&1 | Out-String
+  Log $lead.Trim()
+} catch { Log "shiprocket leads error: $($_.Exception.Message)" }
 # Daily shopper-behaviour report (insights/model.py): once per IST day after 06:00, for yesterday.
 # Trains on the Docker archive, writes insights/out/report_<day>.{json,md} and publishes to Supabase.
 try {

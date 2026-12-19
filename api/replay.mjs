@@ -132,7 +132,7 @@ export default async function handler(req, res) {
       const ab = await sb(URL, KEY, `abandoned_checkouts?select=id,created_at,updated_at,total_price,items,line_items,discount_code,city,state,rum_session,raw&completed_at=is.null&created_at=gte.${from}&order=created_at.desc&limit=600`);
       const ids = ab.map(x => x.id);
       let cons = [];
-      for (let i = 0; i < ids.length; i += 120) cons = cons.concat(await sb(URL, KEY, `abandoned_contacts?select=checkout_id,email,phone,contacted_at&checkout_id=in.(${ids.slice(i, i + 120).join(',')})`));
+      for (let i = 0; i < ids.length; i += 120) cons = cons.concat(await sb(URL, KEY, `abandoned_contacts?select=checkout_id,email,phone,link,contacted_at&checkout_id=in.(${ids.slice(i, i + 120).join(',')})`));
       const cm = new Map(cons.map(c => [String(c.checkout_id), c]));
       const sess = [...new Set(ab.filter(x => cm.has(String(x.id)) && x.rum_session && safeId(x.rum_session)).map(x => x.rum_session))];
       const bought = new Set();
@@ -140,7 +140,7 @@ export default async function handler(req, res) {
         (await sb(URL, KEY, `shop_orders?select=rum_session,inferred_session&or=(rum_session.in.${part},inferred_session.in.${part})&limit=300`).catch(() => [])).forEach(o => { bought.add(o.rum_session); bought.add(o.inferred_session); }); }
       const leads = ab.filter(x => cm.has(String(x.id)) && !bought.has(x.rum_session)).map(x => { const c = cm.get(String(x.id));
         return { id: x.id, at: x.created_at, upd: x.updated_at, total: x.total_price, items: x.line_items || [], code: x.discount_code, city: x.city, state: x.state,
-                 step: x.raw && x.raw.step, email: c.email, phone: c.phone, contacted: c.contacted_at }; });
+                 step: x.raw && x.raw.step, email: c.email, phone: c.phone, link: c.link, contacted: c.contacted_at }; });
       return res.status(200).json({ leads, abandoned: ab.length, with_contact: cm.size, already_bought: cm.size - leads.length });
     }
     if (a === 'import' && req.method === 'POST') {   // rows parsed from an exported abandoned-cart CSV (Shopify / Shiprocket)
@@ -149,8 +149,11 @@ export default async function handler(req, res) {
       let ok = 0, skipped = 0; const oldest = Date.now() - 45 * 864e5;
       for (const r of rows) {
         const c = cleanContact(r.email, r.phone), t = Date.parse(r.at);
-        if ((!c.email && !c.phone) || !Number.isFinite(t) || t < oldest || t > Date.now() + 864e5) { skipped++; continue; }
-        const id = Number(BigInt('0x' + crypto.createHash('sha256').update('imp:' + (r.ext || '') + '|' + (c.phone || c.email) + '|' + new Date(t).toISOString().slice(0, 16)).digest('hex').slice(0, 14)));
+        if ((!c.email && !c.phone && !r.done) || !Number.isFinite(t) || t < oldest || t > Date.now() + 864e5) { skipped++; continue; }
+        const id = Number(BigInt('0x' + crypto.createHash('sha256').update(r.ext ? 'imp:' + r.ext : 'imp:|' + (c.phone || c.email) + '|' + new Date(t).toISOString().slice(0, 16)).digest('hex').slice(0, 14)));
+        if (r.done) {   // this cart was later bought: take it out of the follow-up list
+          await fetch(`${URL}/rest/v1/abandoned_checkouts?id=eq.${id}`, { method: 'PATCH', headers: { ...H, Prefer: 'return=minimal' }, body: JSON.stringify({ completed_at: new Date().toISOString() }) }).catch(() => {});
+          await fetch(`${URL}/rest/v1/abandoned_contacts?checkout_id=eq.${id}`, { method: 'DELETE', headers: H }).catch(() => {}); skipped++; continue; }
         const name = r.items ? String(r.items).slice(0, 200) : null;
         const total = Number.isFinite(+r.total) && +r.total >= 0 && +r.total < 1e7 ? +r.total : null;
         const row = { id, created_at: new Date(t).toISOString(), updated_at: new Date().toISOString(), total_price: total, currency: 'INR',
@@ -158,7 +161,7 @@ export default async function handler(req, res) {
           city: r.city ? String(r.city).slice(0, 60) : null, state: r.state ? String(r.state).slice(0, 40) : null, source: 'import', raw: { via: 'import' } };
         Object.keys(row).forEach(k => { if (row[k] === null) delete row[k]; });
         const w = await fetch(`${URL}/rest/v1/abandoned_checkouts?on_conflict=id`, { method: 'POST', signal: AbortSignal.timeout(8000), headers: { ...H, Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify([row]) }).catch(() => null);
-        if (w && w.ok && await saveContact(URL, KEY, id, c.email, c.phone)) ok++; else skipped++;
+        if (w && w.ok && await saveContact(URL, KEY, id, c.email, c.phone, r.link)) ok++; else skipped++;
       }
       return res.status(200).json({ imported: ok, skipped });
     }
