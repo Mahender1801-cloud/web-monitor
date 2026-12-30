@@ -46,15 +46,20 @@ foreach ($l in Get-Content (Join-Path $repo 'docker\.env')) { if ($l -match '^(S
 $stamp = Join-Path $repo 'docker\last_prune.txt'
 $due = (-not (Test-Path $stamp)) -or ((Get-Date) - (Get-Item $stamp).LastWriteTime).TotalHours -gt 5
 $script = if ($due -and $env:SUPABASE_SERVICE_KEY) { 'scripts/archive_and_prune.mjs' } else { 'scripts/db_sync.mjs' }
+# Every sync is a few hundred API requests, which fills Supabase's free log quota. Every 2 hours is enough
+# (retention is a day or more, and the watermark catches up everything missed).
+$syncStamp = Join-Path $repo 'docker\last_sync.txt'
+if ((-not $due) -and (Test-Path $syncStamp) -and ((Get-Date) - (Get-Item $syncStamp).LastWriteTime).TotalMinutes -lt 115) {
+  Log 'sync skipped (ran less than 2 h ago)'
+} else {
 Log "running $script"
 $out = node $script 2>&1 | Where-Object { $_ -notmatch '^NOTICE' } | Out-String
 if ($script -like '*prune*' -and $LASTEXITCODE -eq 0) { Set-Content $stamp (Get-Date -Format o) }
 $out.Trim().Split("`n") | Select-Object -Last 22 | ForEach-Object { Log $_.TrimEnd() }
-# Abandoned-cart contacts from Shiprocket Checkout -> private leads table (Recover carts tab). Every run; cheap.
-try {
-  $lead = node (Join-Path $repo 'scripts\sync_shiprocket_leads.mjs') 2>&1 | Out-String
-  Log $lead.Trim()
-} catch { Log "shiprocket leads error: $($_.Exception.Message)" }
+Set-Content $syncStamp (Get-Date -Format o)
+}
+# Shiprocket lead polling is OFF (30 Dec 2026): each export call lists and reads the whole Vercel Blob store,
+# which used up the free Blob operations. scripts/sync_shiprocket_leads.mjs stays for a one-off manual run.
 # Daily shopper-behaviour report (insights/model.py): once per IST day after 06:00, for yesterday.
 # Trains on the Docker archive, writes insights/out/report_<day>.{json,md} and publishes to Supabase.
 try {

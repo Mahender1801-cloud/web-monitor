@@ -56,7 +56,8 @@ const TABLES = [
   // found 12 Aug holding ids up to 7021213909240 upstream and 7020221694200
   // here. 37,000 rows is cheap to re-copy and cannot drift.
   { name: 'shop_orders',    mode: 'replace' },
-  { name: 'abandoned_checkouts', mode: 'replace' },
+  { name: 'abandoned_checkouts', mode: 'replace',
+    select: 'id::text,created_at,updated_at,completed_at,total_price,currency,items,line_items,discount_code,discount_amount,city,state,source,landing_site,rum_session,ga_client_id,raw,token' },
   { name: 'psi_results',    mode: 'growing', key: 'id' },
   { name: 'optimize_audit', mode: 'growing', key: 'id' },
   { name: 'synthetic_runs', mode: 'growing', key: 'id' },
@@ -67,6 +68,16 @@ const TABLES = [
   { name: 'rum_daily',      mode: 'replace', order: 'd' },
   { name: 'monitors',       mode: 'replace' },
   { name: 'task_items',     mode: 'replace' },
+  // Added 30 Dec 2026: these were never backed up.
+  { name: 'catalog_issues', mode: 'growing', key: 'id' },
+  { name: 'vendor_perf',    mode: 'growing', key: 'id' },
+  { name: 'web_scores',     mode: 'growing', key: 'id' },
+  { name: 'webhook_log',    mode: 'replace' },
+  { name: 'deploys',        mode: 'replace' },
+  { name: 'insight_reports', mode: 'replace', order: 'day' },
+  { name: 'track_config',   mode: 'replace', order: 'key' },
+  // private table: ids are larger than JavaScript can hold exactly, so they travel as text
+  { name: 'abandoned_contacts', mode: 'replace', order: 'checkout_id', select: 'checkout_id::text,email,phone,link,note,contacted_at,updated_at' },
 ];
 
 // ---------------------------------------------------------------------------
@@ -295,7 +306,7 @@ async function syncReplace(t) {
   const rows = [];
   for (let off = 0; ; off += PAGE) {
     const pg = await fetchJson(
-      `${t.name}?select=*&order=${t.order || 'id'}.asc&offset=${off}&limit=${PAGE}`);
+      `${t.name}?select=${t.select || '*'}&order=${t.order || 'id'}.asc&offset=${off}&limit=${PAGE}`);
     rows.push(...pg);
     if (pg.length < PAGE) break;
   }
@@ -317,9 +328,12 @@ async function syncReplace(t) {
   psql(`drop table if exists public.${q(t.name + '_stage')}`);
   psql(`create table public.${q(t.name + '_stage')} (like public.${q(t.name)} including all)`);
   copyFrom(t.name + '_stage', cols, tmp);
+  // Refill in place rather than drop-and-rename: views or sequences may depend on the table.
+  const colList = cols.map(q).join(',');
   psql(`begin;
-        drop table public.${q(t.name)};
-        alter table public.${q(t.name + '_stage')} rename to ${q(t.name)};
+        delete from public.${q(t.name)};
+        insert into public.${q(t.name)} (${colList}) select ${colList} from public.${q(t.name + '_stage')};
+        drop table public.${q(t.name + '_stage')};
         commit;`);
   fs.unlinkSync(tmp);
   ensureIndexes(t.name);
