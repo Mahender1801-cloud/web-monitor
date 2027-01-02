@@ -7,6 +7,7 @@
 //
 //   a=list    &h=72            -> recent recorded sessions (+ device/network/city, bought?) and pages with recordings
 //   a=session &sid=...         -> one session: its context and every movement chunk, in order
+//   a=page    &path=/&m=1      -> script-free HTML of a store page, shown behind the replay
 //   a=leads   &h=168           -> abandoned checkouts that left a phone/email (not yet bought) ; POST a=mark&id=N[&undo=1] marks contacted
 //   a=heat    &path=/&h=168&dev=mobile|desktop|all
 //                              -> click / attention / scroll-reach aggregates for one page, decoded server-side
@@ -14,6 +15,7 @@
 // Event format is documented at the top of the SESSION CONTEXT + MOVEMENT RECORDER in webvitals.js.
 import crypto from 'node:crypto';
 import { cleanContact, saveContact } from '../lib/contact.mjs';
+import { storePage } from '../lib/page.mjs';
 
 const sb = (URL, KEY, path) => fetch(`${URL}/rest/v1/${path}`, { signal: AbortSignal.timeout(20000),
   headers: { apikey: KEY, Authorization: 'Bearer ' + KEY } }).then(async r => { if (!r.ok) throw new Error(path.split('?')[0] + ' ' + r.status); return r.json(); });
@@ -48,6 +50,11 @@ export default async function handler(req, res) {
 
   try {
     const a = req.query.a || 'list';
+
+    if (a === 'page') {
+      try { return res.status(200).json({ html: await storePage(String(req.query.path || '/'), req.query.m === '1') }); }
+      catch (e) { return res.status(502).json({ error: e.message }); }
+    }
 
     if (a === 'list') {
       const from = since(req.query.h);

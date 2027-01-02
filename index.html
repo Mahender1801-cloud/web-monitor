@@ -2623,7 +2623,7 @@ async function showJourney(key, txn, field){
 /* ===================== REPLAY + HEATMAP =====================
    Reads /api/replay (private, key-gated: the movement tables have no public policy). Nothing here ever
    sees keystrokes or typed text - the recorder never collects them. */
-const RP={key:null,list:null,sel:null,play:null,heat:null,tab:'sessions',hrs:72};
+const RP={key:null,list:null,sel:null,play:null,heat:null,tab:'sessions',hrs:72,pages:{}};
 const rpEsc=x=>String(x==null?'':x).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const rpApi=location.protocol.startsWith('http')?location.origin:'https://web-monitor-weld.vercel.app';
 async function rpGet(q){
@@ -2663,9 +2663,9 @@ function rpTab(t){ rpStop(); RP.tab=t; rpPaint(); }
 function rpPaint(){
   const L=RP.list, box=document.getElementById('rpBody'); if(!L||!box) return;
   const tabBtn=(id,l)=>`<button class="raw-btn" style="${RP.tab===id?'font-weight:700;background:rgba(0,0,0,.08)':''}" onclick="rpTab('${id}')">${l}</button>`;
-  const win=`<select onchange="RP.hrs=+this.value;RP.list=null;renderReplay()" style="padding:6px 8px;border-radius:8px;border:1px solid var(--line,#ddd)">${[[24,'last 24 h'],[72,'last 3 days'],[168,'last 7 days']].map(([v,l])=>`<option value="${v}"${RP.hrs===v?' selected':''}>${l}</option>`).join('')}</select>`;
+  const win=`<select onchange="RP.hrs=+this.value;RP.list=null;renderReplay()" style="padding:6px 28px 6px 10px;border-radius:8px;border:1px solid var(--line,#ddd)">${[[24,'last 24 h'],[72,'last 3 days'],[168,'last 7 days']].map(([v,l])=>`<option value="${v}"${RP.hrs===v?' selected':''}>${l}</option>`).join('')}</select>`;
   let h=`<div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap">${tabBtn('sessions','Session replays')}${tabBtn('heat','Page heatmaps')}${tabBtn('leads','Recover carts')}${win}
-    <span style="font-size:11.5px;color:var(--faint)">${L.total_sessions} recorded sessions · about 1 in 5 visitors is recorded · never keystrokes or typed text</span>
+    <span style="font-size:11.5px;color:var(--faint)">${L.total_sessions} recorded sessions · a sample of visitors is recorded · never keystrokes or typed text</span>
     <button class="raw-btn" style="margin-left:auto" onclick="try{localStorage.removeItem('_rpk')}catch{};RP.key=null;RP.list=null;renderReplay()">lock</button></div>`;
   if(RP.tab==='leads'){ h+='<div id="rpLeads"><div class="empty">Loading abandoned checkouts…</div></div>'; }
   else if(RP.tab==='sessions'){
@@ -2682,9 +2682,9 @@ function rpPaint(){
   } else {
     const sel=RP.heatPath||(L.paths[0]&&L.paths[0].path)||'/';
     h+=`<div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
-      <select id="hmPath" style="padding:6px 8px;border-radius:8px;border:1px solid var(--line,#ddd);max-width:420px">${L.paths.map(p=>`<option value="${rpEsc(p.path)}"${p.path===sel?' selected':''}>${rpEsc(p.path.length>60?p.path.slice(0,59)+'…':p.path)}  (${p.sessions} sessions)</option>`).join('')}</select>
-      <select id="hmDev" style="padding:6px 8px;border-radius:8px;border:1px solid var(--line,#ddd)"><option value="mobile">mobile</option><option value="desktop">desktop</option><option value="all">all devices</option></select>
-      <select id="hmMode" style="padding:6px 8px;border-radius:8px;border:1px solid var(--line,#ddd)"><option value="clicks">taps &amp; clicks</option><option value="dwell">attention (pointer / finger time)</option></select>
+      <select id="hmPath" style="padding:6px 28px 6px 10px;border-radius:8px;border:1px solid var(--line,#ddd);max-width:420px">${L.paths.map(p=>`<option value="${rpEsc(p.path)}"${p.path===sel?' selected':''}>${rpEsc(p.path.length>60?p.path.slice(0,59)+'…':p.path)}  (${p.sessions} sessions)</option>`).join('')}</select>
+      <select id="hmDev" style="padding:6px 28px 6px 10px;border-radius:8px;border:1px solid var(--line,#ddd)"><option value="mobile">mobile</option><option value="desktop">desktop</option><option value="all">all devices</option></select>
+      <select id="hmMode" style="padding:6px 28px 6px 10px;border-radius:8px;border:1px solid var(--line,#ddd)"><option value="clicks">taps &amp; clicks</option><option value="dwell">attention (pointer / finger time)</option></select>
       <button class="raw-btn" onclick="rpHeat()">Show heatmap</button></div><div id="hmOut"><div class="empty">Pick a page and press <b>Show heatmap</b>.</div></div>`;
   }
   box.innerHTML=h;
@@ -2714,6 +2714,18 @@ function rpDecode(chunks){
   let pt=0; out.forEach((o,i)=>{ if(i){ const g=o.t-out[i-1].t; pt+= g>2500?400:g; } o.pt=pt; });
   return out;
 }
+// The page behind the replay: a script-free copy of the store page, as it looks TODAY, at the visitor's screen width.
+async function rpShowPage(path){
+  const p=RP.play, f=document.getElementById('rpPage'), msg=document.getElementById('rpPageMsg'); if(!p||!f) return;
+  p.shown=path; p.loaded=false; f.style.visibility='hidden'; msg.textContent='Loading page…';
+  try{
+    const id=(p.vw<700?'1':'0')+path;
+    const html=RP.pages[id]||(RP.pages[id]=(await rpGet('a=page&m='+id[0]+'&path='+encodeURIComponent(path))).html);
+    if(RP.play!==p||p.shown!==path) return;
+    f.onload=()=>{ if(RP.play!==p||p.shown!==path) return; p.loaded=true; p.sy=null; f.style.visibility='visible'; msg.textContent='Page as it looks today; popups and live widgets are not shown.'; rpDraw(); };
+    f.srcdoc=html;
+  }catch(e){ if(RP.play===p&&p.shown===path) msg.textContent='Page preview unavailable ('+e.message+').'; }
+}
 function rpStop(){ if(RP.play&&RP.play.raf) cancelAnimationFrame(RP.play.raf); RP.play=null; }
 async function rpOpen(sid){
   rpStop(); const el=document.getElementById('rpPlayer'); if(!el) return;
@@ -2731,11 +2743,14 @@ async function rpOpen(sid){
       else if(o.k==='v'&&o.s===2) moments.push({i,pt:o.pt,t:o.t,txt:'Focused a form field ('+(o.el||'')+')',c:'#b7791f'}); });
     RP.play={ev,k,vw,vh,W:Math.round(vw*k),H:Math.round(vh*k),dur:ev[ev.length-1].pt,pt:0,i:-1,playing:false,speed:2,last:0,st:{x:null,y:0,sy:0,path:ev[0].path,hid:false},sid,moments};
     el.innerHTML=`<div class="wv" style="padding:14px;margin-bottom:14px"><div style="display:flex;gap:18px;flex-wrap:wrap">
-      <div><canvas id="rpCv" width="${RP.play.W}" height="${RP.play.H}" style="border:1px solid var(--line,#ccc);border-radius:10px;background:#fafafa;display:block"></canvas>
+      <div><div style="position:relative;width:${RP.play.W}px;height:${RP.play.H}px;overflow:hidden;border:1px solid var(--line,#ccc);border-radius:10px;background:#fafafa;box-sizing:content-box">
+          <iframe id="rpPage" sandbox="allow-same-origin" tabindex="-1" title="page the visitor was on" style="position:absolute;left:0;top:0;border:0;width:${vw}px;height:${vh}px;transform:scale(${k});transform-origin:0 0;pointer-events:none"></iframe>
+          <canvas id="rpCv" width="${RP.play.W}" height="${RP.play.H}" style="position:absolute;left:0;top:0;display:block"></canvas></div>
+        <div id="rpPageMsg" style="font-size:11px;color:var(--faint);margin-top:4px;width:${RP.play.W}px"></div>
         <div style="display:flex;gap:8px;align-items:center;margin-top:8px;width:${RP.play.W}px">
           <button class="raw-btn" id="rpPP" onclick="rpToggle()">⏸</button>
           <input id="rpSeek" type="range" min="0" max="${Math.round(RP.play.dur)}" value="0" style="flex:1" oninput="rpSeekTo(+this.value)">
-          <select onchange="RP.play.speed=+this.value" style="padding:4px"><option>1</option><option selected>2</option><option>4</option><option>8</option></select>×
+          <select onchange="RP.play.speed=+this.value" style="padding:4px 26px 4px 9px"><option>1</option><option selected>2</option><option>4</option><option>8</option></select>×
         </div><div id="rpClock" class="mono" style="font-size:12px;color:var(--muted);margin-top:4px"></div></div>
       <div style="flex:1;min-width:260px"><div style="font-size:12.5px;line-height:1.6;margin-bottom:8px"><b>${rpEsc(c.device||'')} · ${rpEsc(c.browser||'')} ${rpEsc(c.os||'')}</b> · ${vw}×${vh}px · ${rpEsc(c.net_type||'?')} ${c.downlink!=null?c.downlink+' Mbps':''} ${c.rtt!=null?'· '+c.rtt+' ms':''}<br>
         ${rpEsc([c.city,c.region,c.country].filter(Boolean).join(', '))} · ${rpEsc(c.languages||'')} · ${c.cpu_cores||'?'} cores · ${c.device_memory||'?'} GB · from ${rpEsc((c.referrer||'direct').slice(0,60))}</div>
@@ -2761,11 +2776,13 @@ function rpFrame(now){
 }
 function rpDraw(){
   const p=RP.play, cv=document.getElementById('rpCv'); if(!p||!cv) return; const g=cv.getContext('2d'), k=p.k, s=p.st, W=p.W, H=p.H;
-  g.clearRect(0,0,W,H); g.fillStyle='#fafafa'; g.fillRect(0,0,W,H);
+  g.clearRect(0,0,W,H);
+  if(s.path!==p.shown) rpShowPage(s.path);
+  if(p.loaded){ const y=Math.round(s.sy); if(y!==p.sy){ p.sy=y; try{ document.getElementById('rpPage').contentWindow.scrollTo(0,y); }catch{} } }
   // ruler: horizontal lines every 100 page-px, moving with the scroll, so scrolling is visible without the page itself
   g.font='10px monospace'; g.textBaseline='top'; g.strokeStyle='rgba(0,0,0,.07)'; g.fillStyle='rgba(0,0,0,.35)';
-  for(let d=Math.floor(s.sy/100)*100; (d-s.sy)*k<H; d+=100){ const y=(d-s.sy)*k; g.beginPath(); g.moveTo(0,y); g.lineTo(W,y); g.stroke(); if(d%500===0) g.fillText(d+'px',4,y+2); }
-  g.fillStyle='rgba(37,99,235,.9)'; g.font='11px sans-serif'; g.fillText(s.path.length>44?s.path.slice(0,43)+'…':s.path,8,H-16);
+  for(let d=Math.floor(s.sy/100)*100; !p.loaded && (d-s.sy)*k<H; d+=100){ const y=(d-s.sy)*k; g.beginPath(); g.moveTo(0,y); g.lineTo(W,y); g.stroke(); if(d%500===0) g.fillText(d+'px',4,y+2); }
+  g.font='11px sans-serif'; if(p.loaded){ g.fillStyle='rgba(255,255,255,.9)'; g.fillRect(0,H-20,W,20); } g.fillStyle='rgba(37,99,235,.9)'; g.fillText(s.path.length>44?s.path.slice(0,43)+'…':s.path,8,H-16);
   // trail: last second of movement
   const ev=p.ev; let j=p.i; const pts=[]; while(j>=0 && ev[j].pt>=p.pt-1000){ if(ev[j].k==='m') pts.push(ev[j]); j--; }
   for(let n=pts.length-1;n>0;n--){ const a=pts[n],b=pts[n-1], age=(p.pt-b.pt)/1000; g.strokeStyle=`rgba(220,38,38,${Math.max(0,.75-age*.7)})`; g.lineWidth=2; g.beginPath(); g.moveTo(a.x*k,a.y*k); g.lineTo(b.x*k,b.y*k); g.stroke(); }
