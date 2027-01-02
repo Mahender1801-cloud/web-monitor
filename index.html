@@ -2877,17 +2877,37 @@ function rpDrawHeat(d,mode,out){
   [[0,'#2c7bb6'],[.25,'#00a6ca'],[.5,'#fdd835'],[.75,'#f57c00'],[1,'#c62828']].forEach(([s,c])=>lg.addColorStop(s,c)); pg.fillStyle=lg; pg.fillRect(0,0,1,256); const lut=pg.getImageData(0,0,1,256).data;
   for(let i=0;i<px.length;i+=4){ const a=px[i+3]; if(!a){ continue; } const q=Math.min(255,a); px[i]=lut[q*4]; px[i+1]=lut[q*4+1]; px[i+2]=lut[q*4+2]; px[i+3]=Math.min(235,60+q*.75); }
   og.putImageData(img,0,0);
-  const cv=document.createElement('canvas'); cv.width=W; cv.height=H; const g=cv.getContext('2d'); g.fillStyle='#fafafa'; g.fillRect(0,0,W,H);
+  const bg=document.createElement('canvas'); bg.width=W; bg.height=H; const g=bg.getContext('2d'); g.fillStyle='#fafafa'; g.fillRect(0,0,W,H);
   g.font='10px monospace'; g.textBaseline='top'; for(let y=0;y*k<H;y+=100){ g.strokeStyle=y%500?'rgba(0,0,0,.05)':'rgba(0,0,0,.14)'; g.beginPath(); g.moveTo(0,y*k); g.lineTo(W,y*k); g.stroke(); if(y%500===0){ g.fillStyle='rgba(0,0,0,.4)'; g.fillText(y+'px',3,y*k+2); } }
-  g.drawImage(off,0,0);
+  off.style.cssText='position:absolute;left:0;top:0;opacity:.85;display:block';
   const top0=d.reach.length?d.reach[0][1]:1;
-  out.innerHTML=`<div style="font-size:12.5px;margin-bottom:10px"><b>${rpEsc(d.path)}</b> · ${d.sessions} recorded sessions · ${d.clicks} taps/clicks · ${d.dev} · each pixel row is real page distance from the top (the live site can't be embedded, so the page itself is not drawn)</div>
-    <div style="display:flex;gap:22px;flex-wrap:wrap;align-items:flex-start"><div style="max-height:760px;overflow:auto;border:1px solid var(--line,#ccc);border-radius:10px" id="hmWrap"></div>
+  out.innerHTML=`<div style="font-size:12.5px;margin-bottom:10px"><b>${rpEsc(d.path)}</b> · ${d.sessions} recorded sessions · ${d.clicks} taps/clicks · ${d.dev} · <span id="hmPageMsg" style="color:var(--faint)">loading page…</span></div>
+    <div style="display:flex;gap:22px;flex-wrap:wrap;align-items:flex-start"><div style="width:${W+12}px;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;border:1px solid var(--line,#ccc);border-radius:10px;box-sizing:content-box" id="hmWrap"></div>
     <div style="flex:1;min-width:260px"><div style="font-size:11.5px;color:var(--faint);margin:0 0 6px">How far down they scrolled (share of sessions that reached it)</div>
       <div style="max-height:300px;overflow:auto;border:1px solid var(--line,#e5e5e5);border-radius:8px;padding:6px 8px">${d.reach.filter((r,i)=>i%2===0).map(([y,n])=>{ const pc=top0?Math.round(n/top0*100):0; return `<div style="display:flex;gap:8px;align-items:center;font-size:11.5px"><span class="mono" style="width:56px;color:var(--faint)">${y}px</span><div style="flex:1;background:rgba(0,0,0,.06);height:9px;border-radius:5px"><div style="width:${pc}%;height:100%;background:#2563eb;border-radius:5px"></div></div><span class="mono" style="width:34px;text-align:right">${pc}%</span></div>`; }).join('')}</div>
       <div style="font-size:11.5px;color:var(--faint);margin:14px 0 6px">Most tapped elements</div>
       <div style="border:1px solid var(--line,#e5e5e5);border-radius:8px">${d.top_elements.length?d.top_elements.map(([e,n])=>`<div style="display:flex;justify-content:space-between;gap:10px;padding:5px 9px;font-size:12px;border-bottom:1px solid rgba(0,0,0,.05)"><span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${rpEsc(e)}</span><b>${n}</b></div>`).join(''):'<div class="empty">No taps yet.</div>'}</div></div></div>`;
-  document.getElementById('hmWrap').appendChild(cv);
+  rpHeatLayers(d,avg,W,H,k,bg,off);
+}
+// Layers: the page (a phone-sized window that follows your scrolling) under the full-length heat canvas.
+// The window stays screen-sized so sections sized to the screen height look as they did to the visitor.
+async function rpHeatLayers(d,avg,W,H,k,bg,off){
+  const wrap=document.getElementById('hmWrap'), mob=avg<=700, V=Math.min(H,Math.round((mob?760:800)*k));
+  wrap.style.height=V+'px';
+  wrap.innerHTML=`<div style="position:relative;width:${W}px;height:${H}px"><div style="position:sticky;top:0;width:${W}px;height:${V}px;overflow:hidden">
+    <iframe sandbox="allow-same-origin" tabindex="-1" title="page" style="border:0;width:${avg}px;height:${Math.round(V/k)}px;transform:scale(${k});transform-origin:0 0;pointer-events:none;visibility:hidden"></iframe></div></div>`;
+  const inner=wrap.firstChild, f=wrap.querySelector('iframe');
+  bg.style.cssText='position:absolute;left:0;top:0;display:block';
+  inner.insertBefore(bg,inner.firstChild); inner.appendChild(off);
+  const msg=t=>{ const e=document.getElementById('hmPageMsg'); if(e&&wrap.isConnected) e.textContent=t; };
+  const follow=()=>{ try{ f.contentWindow.scrollTo(0,wrap.scrollTop/k); }catch{} };
+  try{
+    const id=(mob?'1':'0')+d.path;
+    const html=RP.pages[id]||(RP.pages[id]=(await rpGet('a=page&m='+id[0]+'&path='+encodeURIComponent(d.path))).html);
+    if(!wrap.isConnected) return;
+    f.onload=()=>{ bg.remove(); f.style.visibility='visible'; follow(); wrap.onscroll=follow; msg('drawn over the page as it looks today (scroll inside it)'); };
+    f.srcdoc=html;
+  }catch(e){ msg('page preview unavailable ('+e.message+')'); }
 }
 
 /* ===================== DATA LOAD ==================
