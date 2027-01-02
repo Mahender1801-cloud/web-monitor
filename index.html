@@ -2727,7 +2727,7 @@ async function rpShowPage(path){
     const id=(p.vw<700?'1':'0')+path;
     const html=RP.pages[id]||(RP.pages[id]=(await rpGet('a=page&m='+id[0]+'&path='+encodeURIComponent(path))).html);
     if(RP.play!==p||p.shown!==path) return;
-    f.onload=()=>{ if(RP.play!==p||p.shown!==path) return; p.loaded=true; p.sy=null; f.style.visibility='visible'; msg.textContent='Page as it looks today; popups and live widgets are not shown.'; rpDraw(); };
+    f.onload=()=>{ if(RP.play!==p||p.shown!==path) return; p.loaded=true; p.sy=null; f.style.visibility='visible'; msg.textContent='Approximate background (script-free copy of today’s page). The tap label says what was really touched.'; rpDraw(); };
     f.srcdoc=html;
   }catch(e){ if(RP.play===p&&p.shown===path) msg.textContent='Page preview unavailable ('+e.message+').'; }
 }
@@ -2910,7 +2910,7 @@ async function rpHeatLayers(d,avg,W,H,k,bg,off){
     const id=(mob?'1':'0')+d.path;
     const html=RP.pages[id]||(RP.pages[id]=(await rpGet('a=page&m='+id[0]+'&path='+encodeURIComponent(d.path))).html);
     if(!wrap.isConnected) return;
-    f.onload=()=>{ bg.remove(); f.style.visibility='visible'; follow(); wrap.onscroll=follow; msg('drawn over the page as it looks today (scroll inside it)'); };
+    f.onload=()=>{ bg.remove(); f.style.visibility='visible'; follow(); wrap.onscroll=follow; msg('background is approximate: a script-free copy of today’s page, so marks can sit above or below what was really touched. Trust Most tapped elements.'); };
     f.srcdoc=html;
   }catch(e){ msg('page preview unavailable ('+e.message+')'); }
 }
