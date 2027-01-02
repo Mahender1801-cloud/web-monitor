@@ -26,9 +26,17 @@ const since = h => new Date(Date.now() - Math.min(Math.max(+h || 72, 1), 24 * 14
 // (the recorder writes absolute values first in each chunk).
 function walk(evs, cb) {
   let x = 0, y = 0, sy = 0, sx = 0, vw = 0, vh = 0, t = 0;
-  for (const e of evs) {
+  // Recorder quirk: every chunk opens with [size][scroll = absolute]. If the first real event (index 2) is a scroll,
+  // its delta repeats movement the header already holds, so it is dropped. If it is a pointer move, its delta is
+  // measured from the previous chunk, so this chunk's pointer path is unreliable on its own and is not counted.
+  const header = Array.isArray(evs[1]) && evs[1][0] === 1;
+  const shifted = header && Array.isArray(evs[2]) && evs[2][0] === 0;
+  for (let i = 0; i < evs.length; i++) {
+    const e = evs[i];
     if (!Array.isArray(e)) continue;
     t += e[1] || 0;
+    if (header && i === 2 && e[0] === 1) continue;
+    if (shifted && e[0] === 0) continue;
     switch (e[0]) {
       case 0: { const dt = e[1] || 0; x += e[2] || 0; y += e[3] || 0; cb('move', { x, y, sy, sx, vw, vh, t, dt }); break; }
       case 1: sy += e[2] || 0; sx += e[3] || 0; cb('scroll', { sy, sx, vw, vh, t }); break;

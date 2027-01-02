@@ -2694,10 +2694,14 @@ function rpPaint(){
 
 /* ---------- replay ---------- */
 function rpDecode(chunks){
-  const out=[];
+  const out=[]; let mx=0,my=0,mp=null;   // last pointer position, carried across chunks of the same page
   for(const c of chunks){
-    let t=c.t0,x=0,y=0,sy=0,vw=0,vh=0;
-    for(const e of c.ev){ if(!Array.isArray(e)) continue; t+=e[1]||0; const o={t,path:c.path};
+    // Recorder quirk: a chunk opens with [size][scroll = absolute]. A scroll right after it repeats movement already
+    // counted (dropped); a pointer move right after it is relative to the previous chunk's last position.
+    const header=Array.isArray(c.ev[1])&&c.ev[1][0]===1, carry=header&&Array.isArray(c.ev[2])&&c.ev[2][0]===0&&c.path===mp;
+    let t=c.t0,x=carry?mx:0,y=carry?my:0,sy=0,vw=0,vh=0;
+    for(let i=0;i<c.ev.length;i++){ const e=c.ev[i]; if(!Array.isArray(e)) continue; t+=e[1]||0; const o={t,path:c.path};
+      if(header&&i===2&&e[0]===1) continue;
       switch(e[0]){
         case 0: x+=e[2]||0; y+=e[3]||0; o.k='m'; o.x=x; o.y=y; break;
         case 1: sy+=e[2]||0; o.k='s'; o.sy=sy; break;
@@ -2708,6 +2712,7 @@ function rpDecode(chunks){
         case 6: o.k='v'; o.s=e[2]; o.el=e[3]||''; break;
         default: continue; }
       out.push(o); }
+    mx=x; my=y; mp=c.path;
   }
   out.sort((a,b)=>a.t-b.t);
   // play-time: long idle gaps (backgrounded tab, reading) are squeezed to 0.4 s so the replay stays watchable
