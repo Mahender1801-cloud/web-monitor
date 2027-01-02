@@ -67,9 +67,9 @@ if (SERVICE) {
       process.env.RUM_KEEP_DAYS = String(Math.min(Number(process.env.RUM_KEEP_DAYS || 99), tier.rum));
       process.env.HEALTH_KEEP_DAYS = String(Math.min(Number(process.env.HEALTH_KEEP_DAYS || 99), tier.health));
       console.log(`database is ${mb} MB -> keeping ${process.env.RUM_KEEP_DAYS}d RUM/funnel, ${process.env.HEALTH_KEEP_DAYS}d health`);
-      // Movement recording is the heaviest new data: shorten its Supabase window and lower the share of
+      // Movement chunks are small (about 1.5 MB a day), so recording only slows near the 500 MB limit: lower the share of
       // sessions that get recorded (read by /api/track) as the free-tier database fills. 0 = off.
-      const mv = mb >= 360 ? { keep: 0.25, rate: 0 } : mb >= 320 ? { keep: 0.5, rate: 0.05 } : mb >= 290 ? { keep: 0.5, rate: 0.12 } : { keep: 1, rate: 0.25 };
+      const mv = mb >= 450 ? { keep: 0.5, rate: 0 } : mb >= 420 ? { keep: 1, rate: 0.1 } : { keep: 3, rate: 0.25 };
       process.env.MOVE_KEEP_DAYS = String(mv.keep);
       try {
         const pr = await fetch(`${URL_}/rest/v1/track_config?key=eq.movement`, { method: 'PATCH', signal: AbortSignal.timeout(20000),
