@@ -40,7 +40,7 @@ function walk(evs, cb) {
     switch (e[0]) {
       case 0: { const dt = e[1] || 0; x += e[2] || 0; y += e[3] || 0; cb('move', { x, y, sy, sx, vw, vh, t, dt }); break; }
       case 1: sy += e[2] || 0; sx += e[3] || 0; cb('scroll', { sy, sx, vw, vh, t }); break;
-      case 2: cb('click', { x: e[2], y: e[3], sy, sx, vw, vh, t, el: e[4] }); break;
+      case 2: cb('click', { x: e[2], y: e[3], sy, sx, vw, vh, t, el: e[4], route: e[5], fx: e[6], fy: e[7] }); break;
       case 4: vw = e[2] || vw; vh = e[3] || vh; break;
     }
   }
@@ -116,7 +116,7 @@ export default async function handler(req, res) {
         }
       }
       const XB = 40, YB = 40, clicks = {}, dwell = {}, reach = new Map(), tops = new Map();
-      let nClicks = 0, vwSum = 0, vwN = 0, maxY = 0; const sess = new Set();
+      let nClicks = 0, vwSum = 0, vwN = 0, maxY = 0; const sess = new Set(), anchors = [];
       for (const r of rows) {
         if (allow && !allow.has(r.session_id)) continue;
         sess.add(r.session_id);
@@ -129,6 +129,7 @@ export default async function handler(req, res) {
             const xb = Math.min(XB - 1, Math.max(0, Math.floor(o.x / o.vw * XB))), yb = Math.max(0, Math.floor((o.y + o.sy) / YB));
             const key = xb + ',' + yb; clicks[key] = (clicks[key] || 0) + 1; nClicks++; maxY = Math.max(maxY, (yb + 1) * YB);
             const el = String(o.el || '').slice(0, 70); if (el) tops.set(el, (tops.get(el) || 0) + 1);
+            if (typeof o.route === 'string' && anchors.length < 3000) anchors.push([o.route.slice(0, 420), +o.fx || 0, +o.fy || 0, Math.round(o.y + o.sy)]);
           } else if (k === 'move') {
             const w = Math.min(o.dt, 400); if (w <= 0) return;
             const xb = Math.min(XB - 1, Math.max(0, Math.floor(o.x / o.vw * XB))), yb = Math.max(0, Math.floor((o.y + o.sy) / YB));
@@ -140,7 +141,7 @@ export default async function handler(req, res) {
       const depths = [...reach.values()]; const BUCKET = 200, top = Math.max(...depths, 0);
       const curve = []; for (let d = 0; d <= Math.min(top, 30000); d += BUCKET) curve.push([d, depths.filter(v => v >= d).length]);
       return res.status(200).json({ path, dev, sessions: sess.size, clicks: nClicks, xb: XB, yb: YB, avg_vw: vwN ? Math.round(vwSum / vwN) : null, max_y: Math.max(maxY, top),
-        click_bins: clicks, dwell_bins: dwell, reach: curve, top_elements: [...tops.entries()].sort((p, q) => q[1] - p[1]).slice(0, 15) });
+        click_bins: clicks, anchors, dwell_bins: dwell, reach: curve, top_elements: [...tops.entries()].sort((p, q) => q[1] - p[1]).slice(0, 15) });
     }
     if (a === 'leads') {   // abandoned checkouts that left an email / phone (private table)
       const from = since(req.query.h || 168);

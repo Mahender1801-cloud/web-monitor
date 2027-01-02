@@ -426,7 +426,7 @@ import('https://unpkg.com/web-vitals@4.2.4/dist/web-vitals.attribution.js?module
 // previous event (first one relative to the chunk's t0_ms):
 //   0 move   [0,dt,dx,dy]            pointer position, delta vs previous move (first = absolute), CSS px
 //   1 scroll [1,dt,dy,dx]            delta vs previous scroll (first = absolute scrollY, scrollX)
-//   2 click  [2,dt,x,y,"tag#id.cls"] absolute
+//   2 click  [2,dt,x,y,"tag#id.cls",route,fx,fy] absolute; route + fx,fy (0-1000) = spot inside the tapped element
 //   3 button [3,dt,0|1|2,x,y,ptype]  0 down, 1 up, 2 cancel; ptype 0 mouse, 1 touch, 2 pen
 //   4 size   [4,dt,w,h]              viewport (also emitted at the start of every chunk)
 //   5 hover  [5,dt,"tag#id.cls"]     mouse hovering an interactive element
@@ -508,7 +508,37 @@ import('https://unpkg.com/web-vitals@4.2.4/dist/web-vitals.attribution.js?module
       const ptype = e => e.pointerType === 'touch' ? 1 : e.pointerType === 'pen' ? 2 : 0;
       const onBtn = k => e => { if (e.isPrimary) push(e.timeStamp, 3, k, Math.round(e.clientX), Math.round(e.clientY), ptype(e)); };
       const onScroll = e => { const y = Math.round(scrollY), x = Math.round(scrollX); if (y === sy && x === sx) return; push(e.timeStamp, 1, y - sy, x - sx); sy = y; sx = x; };
-      const onClick = e => push(e.timeStamp, 2, Math.round(e.clientX), Math.round(e.clientY), desc(e.target));
+      /*anchor-start*/
+      // Where exactly a tap landed, so the dashboard can put it on the same element even when the page is laid out
+      // differently: the route to the element (tags, classes, link address - never text) and the spot inside it (0-1000).
+      const segOf = el => {
+        const cls = ((el.getAttribute('class')) || '').trim().split(/\s+/)
+          .filter(c => c && !/^(is-|has-|js-|swiper-)|active|selected|loaded|visible|open|hidden|current|lazy|animat/i.test(c)).slice(0, 2);
+        let s = el.tagName.toLowerCase() + cls.map(c => '.' + CSS.escape(c)).join('');
+        const h = el.tagName === 'A' && el.getAttribute('href');
+        if (h && h.charAt(0) === '/') s += '[href^="' + h.split(/[?#]/)[0].replace(/["\\>~]/g, '').slice(0, 90) + '"]';
+        const f = el.tagName === 'IMG' && (el.getAttribute('src') || '').split(/[?#]/)[0].split('/').pop();
+        if (f && /^[A-Za-z0-9._-]{4,120}$/.test(f)) s += '[src*="' + f + '"]';
+        return s;
+      };
+      const anchor = (target, x, y) => {
+        try {
+          const el = (target.closest && target.closest('a,button,label,summary,img,[role=button]')) || target;
+          const r = el.getBoundingClientRect(); if (!r.width || !r.height) return [];
+          const parts = [];
+          for (let n = el; n && n !== document.body && parts.length < 12; n = n.parentElement) {
+            const id = n.getAttribute('id'); if (id && /^[A-Za-z][A-Za-z0-9_-]{0,80}$/.test(id)) { parts.unshift('#' + id); break; }
+            const s = segOf(n);
+            let i = 0; for (let b = n.previousElementSibling; b; b = b.previousElementSibling) if (b.matches(s)) i++;
+            parts.unshift(s + '~' + i);
+          }
+          while (parts.length > 1 && parts.join('>').length > 400) parts.shift();
+          const f = (v, size) => Math.max(0, Math.min(1000, Math.round(v / size * 1000)));
+          return [parts.join('>'), f(x - r.left, r.width), f(y - r.top, r.height)];
+        } catch { return []; }
+      };
+      /*anchor-end*/
+      const onClick = e => push(e.timeStamp, 2, Math.round(e.clientX), Math.round(e.clientY), desc(e.target), ...anchor(e.target, e.clientX, e.clientY));
       const onOver = e => {
         const el = e.target && e.target.closest && e.target.closest('a,button,[role=button],input,select,summary,label,img'); if (!el) return;
         const d = desc(el); if (d === lastHover || e.timeStamp - lastHoverT < 80) return; lastHover = d; lastHoverT = e.timeStamp; push(e.timeStamp, 5, d);

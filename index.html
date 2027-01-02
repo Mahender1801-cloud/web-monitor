@@ -2705,7 +2705,7 @@ function rpDecode(chunks){
       switch(e[0]){
         case 0: x+=e[2]||0; y+=e[3]||0; o.k='m'; o.x=x; o.y=y; break;
         case 1: sy+=e[2]||0; o.k='s'; o.sy=sy; break;
-        case 2: o.k='c'; o.x=e[2]; o.y=e[3]; o.el=e[4]||''; break;
+        case 2: o.k='c'; o.x=e[2]; o.y=e[3]; o.el=e[4]||''; o.route=e[5]; o.fx=e[6]; o.fy=e[7]; o.sy0=sy; break;
         case 3: o.k=e[2]===0?'d':e[2]===1?'u':'x'; o.x=e[3]; o.y=e[4]; o.pty=e[5]; break;
         case 4: o.k='z'; o.vw=e[2]; o.vh=e[3]; break;
         case 5: o.k='h'; o.el=e[2]||''; break;
@@ -2719,6 +2719,40 @@ function rpDecode(chunks){
   let pt=0; out.forEach((o,i)=>{ if(i){ const g=o.t-out[i-1].t; pt+= g>2500?400:g; } o.pt=pt; });
   return out;
 }
+// Find a tapped element again in the page copy: follow its route, skipping levels the copy doesn't have.
+function rpFind(doc,route){
+  let cur=doc.body, found=null; const parts=String(route).split('>'), last=parts[parts.length-1];
+  // an image file or link address identifies the element better than its position
+  const own=last.slice(0,last.lastIndexOf('~'));
+  if(/\[(src|href)/.test(own)){
+    try{ const all=[...doc.querySelectorAll(own)].filter(e=>e.getBoundingClientRect().width>1); if(all.length===1) return all[0]; }catch{}
+  }
+  for(const part of parts){
+    if(part.charAt(0)==='#'){ cur=doc.getElementById(part.slice(1))||cur; found=cur===doc.body?null:cur; continue; }
+    const cut=part.lastIndexOf('~'), sel=part.slice(0,cut), i=+part.slice(cut+1)||0; let next=null;
+    try{ const kids=[...cur.children].filter(c=>c.matches(sel)); next=kids[i]||kids[kids.length-1]||cur.querySelector(sel); }catch{}
+    if(next){ cur=next; found=next; } else found=null;
+  }
+  return found;
+}
+// Page position of a recorded tap in the copy (page must be scrolled to the top). null = not there (popup, menu, removed).
+function rpSpot(win,route,fx,fy){
+  const el=rpFind(win.document,route); if(!el) return null;
+  const r=el.getBoundingClientRect(); if(r.width<2||r.height<2) return null;
+  let fixed=false; for(let n=el;n&&n!==win.document.body;n=n.parentElement){ const pos=win.getComputedStyle(n).position; if(pos==='fixed'||pos==='sticky'){ fixed=true; break; } }
+  return {x:r.left+fx/1000*r.width, y:r.top+win.scrollY+fy/1000*r.height, fixed};
+}
+// How far the copy is shifted against what the visitor saw, measured at the nearest tap. Measured again on every
+// draw, because images that load late keep moving the page.
+function rpShift(p){
+  let w; try{ w=document.getElementById('rpPage').contentWindow; }catch{ return 0; }
+  const at=e=>{ if(e.k!=='c'||e.path!==p.shown||typeof e.route!=='string') return null;
+    const q=rpSpot(w,e.route,e.fx,e.fy); return q&&!q.fixed?(e.dy=q.y-(e.y+e.sy0)):null; };
+  const ev=p.ev;
+  for(let i=p.i;i>=0;i--){ const d=at(ev[i]); if(d!=null) return d; }
+  for(let i=Math.max(0,p.i+1);i<ev.length;i++){ const d=at(ev[i]); if(d!=null) return d; }
+  return 0;
+}
 // The page behind the replay: a script-free copy of the store page, as it looks TODAY, at the visitor's screen width.
 async function rpShowPage(path){
   const p=RP.play, f=document.getElementById('rpPage'), msg=document.getElementById('rpPageMsg'); if(!p||!f) return;
@@ -2727,7 +2761,9 @@ async function rpShowPage(path){
     const id=(p.vw<700?'1':'0')+path;
     const html=RP.pages[id]||(RP.pages[id]=(await rpGet('a=page&m='+id[0]+'&path='+encodeURIComponent(path))).html);
     if(RP.play!==p||p.shown!==path) return;
-    f.onload=()=>{ if(RP.play!==p||p.shown!==path) return; p.loaded=true; p.sy=null; f.style.visibility='visible'; msg.textContent='Approximate background (script-free copy of today’s page). The tap label says what was really touched.'; rpDraw(); };
+    f.onload=()=>{ if(RP.play!==p||p.shown!==path) return; p.loaded=true;
+      f.contentDocument.querySelectorAll('img[loading=lazy]').forEach(i=>i.loading='eager');
+      [600,1600,3500].forEach(t=>setTimeout(()=>{ if(RP.play===p&&p.shown===path){ rpDraw(); if(p.ev.some(e=>e.path===path&&e.dy!=null)) msg.textContent='Background is lined up on the elements this visitor tapped.'; } },t)); f.style.visibility='visible'; msg.textContent='Approximate background (script-free copy of today’s page). The tap label says what was really touched.'; rpDraw(); };
     f.srcdoc=html;
   }catch(e){ if(RP.play===p&&p.shown===path) msg.textContent='Page preview unavailable ('+e.message+').'; }
 }
@@ -2783,7 +2819,7 @@ function rpDraw(){
   const p=RP.play, cv=document.getElementById('rpCv'); if(!p||!cv) return; const g=cv.getContext('2d'), k=p.k, s=p.st, W=p.W, H=p.H;
   g.clearRect(0,0,W,H);
   if(s.path!==p.shown) rpShowPage(s.path);
-  if(p.loaded){ const y=Math.round(s.sy); if(y!==p.sy){ p.sy=y; try{ document.getElementById('rpPage').contentWindow.scrollTo(0,y); }catch{} } }
+  if(p.loaded){ try{ const w=document.getElementById('rpPage').contentWindow, y=Math.max(0,Math.round(s.sy+rpShift(p))); if(Math.abs(w.scrollY-y)>1) w.scrollTo(0,y); }catch{} }
   // ruler: horizontal lines every 100 page-px, moving with the scroll, so scrolling is visible without the page itself
   g.font='10px monospace'; g.textBaseline='top'; g.strokeStyle='rgba(0,0,0,.07)'; g.fillStyle='rgba(0,0,0,.35)';
   for(let d=Math.floor(s.sy/100)*100; !p.loaded && (d-s.sy)*k<H; d+=100){ const y=(d-s.sy)*k; g.beginPath(); g.moveTo(0,y); g.lineTo(W,y); g.stroke(); if(d%500===0) g.fillText(d+'px',4,y+2); }
@@ -2876,12 +2912,15 @@ function rpDrawHeat(d,mode,out){
   const avg=d.avg_vw||390, W=avg>700?640:320, k=W/avg, YB=d.yb*k, H=Math.ceil(Math.min(Math.max(d.max_y,700),9000)*k);
   const bins=mode==='clicks'?d.click_bins:d.dwell_bins, keys=Object.keys(bins); let max=1; keys.forEach(q=>{ if(bins[q]>max) max=bins[q]; });
   const off=document.createElement('canvas'); off.width=W; off.height=H; const og=off.getContext('2d'); const R=Math.max(12,(W/d.xb)*1.9);
+  const paint=(bins,keys,max)=>{ og.clearRect(0,0,W,H);
   keys.forEach(q=>{ const [xb,yb]=q.split(',').map(Number); const cx=(xb+.5)*W/d.xb, cy=(yb+.5)*YB, a=Math.min(1,Math.pow(bins[q]/max,.55)*.95);
     const gr=og.createRadialGradient(cx,cy,0,cx,cy,R); gr.addColorStop(0,`rgba(0,0,0,${a})`); gr.addColorStop(1,'rgba(0,0,0,0)'); og.fillStyle=gr; og.fillRect(cx-R,cy-R,R*2,R*2); });
   const img=og.getImageData(0,0,W,H), px=img.data, pal=document.createElement('canvas'); pal.width=1; pal.height=256; const pg=pal.getContext('2d'), lg=pg.createLinearGradient(0,0,0,256);
   [[0,'#2c7bb6'],[.25,'#00a6ca'],[.5,'#fdd835'],[.75,'#f57c00'],[1,'#c62828']].forEach(([s,c])=>lg.addColorStop(s,c)); pg.fillStyle=lg; pg.fillRect(0,0,1,256); const lut=pg.getImageData(0,0,1,256).data;
   for(let i=0;i<px.length;i+=4){ const a=px[i+3]; if(!a){ continue; } const q=Math.min(255,a); px[i]=lut[q*4]; px[i+1]=lut[q*4+1]; px[i+2]=lut[q*4+2]; px[i+3]=Math.min(235,60+q*.75); }
   og.putImageData(img,0,0);
+  };
+  paint(bins,keys,max);
   const bg=document.createElement('canvas'); bg.width=W; bg.height=H; const g=bg.getContext('2d'); g.fillStyle='#fafafa'; g.fillRect(0,0,W,H);
   g.font='10px monospace'; g.textBaseline='top'; for(let y=0;y*k<H;y+=100){ g.strokeStyle=y%500?'rgba(0,0,0,.05)':'rgba(0,0,0,.14)'; g.beginPath(); g.moveTo(0,y*k); g.lineTo(W,y*k); g.stroke(); if(y%500===0){ g.fillStyle='rgba(0,0,0,.4)'; g.fillText(y+'px',3,y*k+2); } }
   off.style.cssText='position:absolute;left:0;top:0;opacity:.85;display:block';
@@ -2892,11 +2931,12 @@ function rpDrawHeat(d,mode,out){
       <div style="max-height:300px;overflow:auto;border:1px solid var(--line,#e5e5e5);border-radius:8px;padding:6px 8px">${d.reach.filter((r,i)=>i%2===0).map(([y,n])=>{ const pc=top0?Math.round(n/top0*100):0; return `<div style="display:flex;gap:8px;align-items:center;font-size:11.5px"><span class="mono" style="width:56px;color:var(--faint)">${y}px</span><div style="flex:1;background:rgba(0,0,0,.06);height:9px;border-radius:5px"><div style="width:${pc}%;height:100%;background:#2563eb;border-radius:5px"></div></div><span class="mono" style="width:34px;text-align:right">${pc}%</span></div>`; }).join('')}</div>
       <div style="font-size:11.5px;color:var(--faint);margin:14px 0 6px">Most tapped elements</div>
       <div style="border:1px solid var(--line,#e5e5e5);border-radius:8px">${d.top_elements.length?d.top_elements.map(([e,n])=>`<div style="display:flex;justify-content:space-between;gap:10px;padding:5px 9px;font-size:12px;border-bottom:1px solid rgba(0,0,0,.05)"><span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${rpEsc(e)}</span><b>${n}</b></div>`).join(''):'<div class="empty">No taps yet.</div>'}</div></div></div>`;
-  rpHeatLayers(d,avg,W,H,k,bg,off);
+  const placed=mode==='clicks'&&(d.anchors||[]).length>=10?{list:d.anchors,paint,YB:d.yb,XB:d.xb}:null;
+  rpHeatLayers(d,avg,W,H,k,bg,off,placed);
 }
 // Layers: the page (a phone-sized window that follows your scrolling) under the full-length heat canvas.
 // The window stays screen-sized so sections sized to the screen height look as they did to the visitor.
-async function rpHeatLayers(d,avg,W,H,k,bg,off){
+async function rpHeatLayers(d,avg,W,H,k,bg,off,placed){
   const wrap=document.getElementById('hmWrap'), mob=avg<=700, V=Math.min(H,Math.round((mob?760:800)*k));
   wrap.style.height=V+'px';
   wrap.innerHTML=`<div style="position:relative;width:${W}px;height:${H}px"><div style="position:sticky;top:0;width:${W}px;height:${V}px;overflow:hidden">
@@ -2910,7 +2950,18 @@ async function rpHeatLayers(d,avg,W,H,k,bg,off){
     const id=(mob?'1':'0')+d.path;
     const html=RP.pages[id]||(RP.pages[id]=(await rpGet('a=page&m='+id[0]+'&path='+encodeURIComponent(d.path))).html);
     if(!wrap.isConnected) return;
-    f.onload=()=>{ bg.remove(); f.style.visibility='visible'; follow(); wrap.onscroll=follow; msg('background is approximate: a script-free copy of today’s page, so marks can sit above or below what was really touched. Trust Most tapped elements.'); };
+    f.onload=()=>{ bg.remove(); f.style.visibility='visible';
+      f.contentDocument.querySelectorAll('img[loading=lazy]').forEach(i=>i.loading='eager');
+      // place the marks only once images are in (they move everything below them), waiting 8 s at most
+      const ready=Promise.all([...f.contentDocument.images].map(i=>i.complete?1:new Promise(r=>{i.onload=i.onerror=r;})));
+      Promise.race([ready,new Promise(r=>setTimeout(r,8000))]).then(()=>new Promise(r=>setTimeout(r,600))).then(()=>{ if(!wrap.isConnected) return;
+        if(placed){ const w=f.contentWindow; w.scrollTo(0,0); const bins={}; let n=0, max=1;
+          placed.list.forEach(([route,fx,fy,pageY])=>{ const at=rpSpot(w,route,fx,fy); if(!at) return; n++;
+            const x=Math.max(0,Math.min(placed.XB-1,Math.floor(at.x/avg*placed.XB))), y=Math.floor((at.fixed?pageY:at.y)/placed.YB), q=x+','+y; bins[q]=(bins[q]||0)+1; if(bins[q]>max) max=bins[q]; });
+          placed.paint(bins,Object.keys(bins),max);
+          msg(n+' of '+placed.list.length+' taps are placed on the element that was touched; the rest were on popups or menus this copy can’t show.');
+        } else msg('background is approximate, so marks can sit above or below what was touched. Exact placement starts once enough taps are recorded by the new store script ('+((d.anchors||[]).length)+' so far). Trust Most tapped elements.');
+        follow(); wrap.onscroll=follow; }); };
     f.srcdoc=html;
   }catch(e){ msg('page preview unavailable ('+e.message+')'); }
 }
